@@ -180,6 +180,29 @@ def _enrich_draft_live(
         draft["body"] = body
         return
 
+    if op == "POST /api/runtime/profiles":
+        from arm_client.suite import _create_robot_body
+
+        draft["body"] = _create_robot_body()
+        draft["body_from_example"] = True
+        return
+
+    if op.startswith("DELETE /api/runtime/profiles"):
+        pid = None
+        created = ctx.get("created_profile")
+        if isinstance(created, dict) and created.get("id"):
+            pid = str(created["id"])
+        if not pid:
+            users = [
+                str(x)
+                for x in (live.get("profiles") or [])
+                if str(x) not in {"demo_6r", "elite_cs66"}
+            ]
+            pid = users[0] if users else "arm_client_tmp_6r"
+        draft.setdefault("path_params", {})
+        draft["path_params"]["profile_id"] = pid
+        return
+
 
 def create_app(
     *,

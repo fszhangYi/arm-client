@@ -305,6 +305,17 @@
     details.open = false;
   }
 
+  function pathParamChoices(name) {
+    if (name === "profile_id" || name === "id") {
+      const ids = (liveOptions && liveOptions.profiles) || [];
+      return ids.map(String);
+    }
+    if (name === "session_id" && liveOptions && liveOptions.session_id) {
+      return [String(liveOptions.session_id)];
+    }
+    return [];
+  }
+
   function renderPathParams(names, values) {
     const host = $("pathParamsHost");
     host.innerHTML = "";
@@ -316,13 +327,53 @@
     for (const name of names) {
       const lab = document.createElement("label");
       lab.textContent = `{${name}}`;
+      const cur = values && values[name] != null ? String(values[name]) : "";
+      const choices = pathParamChoices(name);
+      if (choices.length) {
+        const sel = document.createElement("select");
+        sel.dataset.pathParam = name;
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent = "（选择）";
+        sel.appendChild(empty);
+        const all = [...choices];
+        if (cur && !all.includes(cur)) all.unshift(cur);
+        all.forEach((c) => {
+          const o = document.createElement("option");
+          o.value = c;
+          o.textContent = c;
+          sel.appendChild(o);
+        });
+        sel.value = cur || "";
+        host.appendChild(lab);
+        host.appendChild(sel);
+        continue;
+      }
       const inp = document.createElement("input");
       inp.dataset.pathParam = name;
-      inp.value = values && values[name] != null ? String(values[name]) : "";
+      inp.value = cur;
       inp.spellcheck = false;
       host.appendChild(lab);
       host.appendChild(inp);
     }
+  }
+
+  function syncProfileSelect(preferred) {
+    const sel = $("profileId");
+    if (!sel) return;
+    const ids = (liveOptions && liveOptions.profiles) || [];
+    const keep = preferred || sel.value || "demo_6r";
+    const list = ids.length ? ids.map(String) : ["demo_6r", "elite_cs66"];
+    if (!list.includes("demo_6r")) list.unshift("demo_6r");
+    if (!list.includes("elite_cs66")) list.push("elite_cs66");
+    sel.innerHTML = "";
+    list.forEach((id) => {
+      const o = document.createElement("option");
+      o.value = id;
+      o.textContent = id;
+      sel.appendChild(o);
+    });
+    sel.value = list.includes(keep) ? keep : list[0];
   }
 
   function renderQueryParams(qdocs, values) {
@@ -377,9 +428,9 @@
   function collectPathParams() {
     const out = {};
     $("pathParamsHost")
-      .querySelectorAll("input[data-path-param]")
-      .forEach((inp) => {
-        if (inp.value !== "") out[inp.dataset.pathParam] = inp.value;
+      .querySelectorAll("[data-path-param]")
+      .forEach((el) => {
+        if (el.value !== "") out[el.dataset.pathParam] = el.value;
       });
     return out;
   }
@@ -680,6 +731,7 @@
       cases = data.cases || [];
       liveOptions = data.live_options || {};
       formSync.setLiveChoices((liveOptions && liveOptions.field_choices) || {});
+      syncProfileSelect(target().profile_id);
       resultsByOp = {};
       selectedOp = null;
       currentDraft = null;

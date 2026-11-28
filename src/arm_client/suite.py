@@ -45,6 +45,30 @@ def _q_goal_demo(dof: int) -> list[float]:
     return base + [0.0] * (dof - len(base))
 
 
+def _create_robot_body() -> dict[str, Any]:
+    """Minimal DH 6R used by arm-client create-profile smoke (overwrite+no activate)."""
+    return {
+        "id": "arm_client_tmp_6r",
+        "label": "arm-client 临时六轴",
+        "description": "由 arm-client 单测创建，可安全删除",
+        "name": "arm_client_tmp_6r",
+        "source": "dh",
+        "joint_names": ["j1", "j2", "j3", "j4", "j5", "j6"],
+        "q_min": [-3.14, -1.57, -1.57, -3.14, -1.57, -3.14],
+        "q_max": [3.14, 1.57, 1.57, 3.14, 1.57, 3.14],
+        "dh": [
+            {"alpha": 0.0, "a": 0.0, "d": 0.15, "theta_offset": 0.0},
+            {"alpha": -1.57079632679, "a": 0.0, "d": 0.0, "theta_offset": 0.0},
+            {"alpha": 0.0, "a": 0.35, "d": 0.0, "theta_offset": 0.0},
+            {"alpha": -1.57079632679, "a": 0.0, "d": 0.30, "theta_offset": 0.0},
+            {"alpha": 1.57079632679, "a": 0.0, "d": 0.0, "theta_offset": 0.0},
+            {"alpha": -1.57079632679, "a": 0.0, "d": 0.08, "theta_offset": 0.0},
+        ],
+        "activate": False,
+        "overwrite": True,
+    }
+
+
 def _require_json(r: CallResult, *_a: Any) -> str | None:
     if r.response_json is None and "application/json" in (r.content_type or ""):
         return "expected JSON body"
@@ -134,6 +158,32 @@ def build_suite(
             openapi_op="GET /api/runtime/profiles",
             group="runtime",
             after=lambda r, c: c.update(profiles=r.response_json),
+        ),
+        Step(
+            id="rt.create_profile",
+            title="POST /api/runtime/profiles（创建机械臂）",
+            method="POST",
+            path="/api/runtime/profiles",
+            openapi_op="POST /api/runtime/profiles",
+            group="runtime",
+            body=lambda _c: _create_robot_body(),
+            after=lambda r, c: c.update(
+                created_profile=((r.response_json or {}).get("created") or {})
+            ),
+            expect={200, 400, 409, 422},
+        ),
+        Step(
+            id="rt.delete_profile",
+            title="DELETE /api/runtime/profiles/{id}",
+            method="DELETE",
+            path=lambda c: (
+                f"/api/runtime/profiles/"
+                f"{((c.get('created_profile') or {}).get('id') or 'arm_client_tmp_6r')}"
+            ),
+            openapi_op="DELETE /api/runtime/profiles/{profile_id}",
+            group="runtime",
+            expect={200, 403, 404},
+            optional=True,
         ),
         Step(
             id="rt.load_profile",

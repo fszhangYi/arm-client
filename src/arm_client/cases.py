@@ -21,6 +21,7 @@ _SESSION_OPEN_OP = "POST /api/execution/sessions"
 # Soft dependency chains: before running `op`, ensure these ops succeeded in ctx
 # (or run them first). Keys are openapi_op strings.
 PREREQS: dict[str, list[str]] = {
+    "DELETE /api/runtime/profiles/{profile_id}": ["POST /api/runtime/profiles"],
     "PUT /api/runtime/planner-backend": ["GET /api/runtime/planner-backend"],
     "PUT /api/model/tool": ["GET /api/model/tool"],
     "POST /api/model/preview_fk": ["GET /api/model"],
@@ -29,6 +30,7 @@ PREREQS: dict[str, list[str]] = {
     "PUT /api/scene": ["GET /api/scene"],
     "PUT /api/plan/defaults": ["GET /api/plan/defaults"],
     "PUT /api/plan/trajectory/defaults": ["GET /api/plan/trajectory/defaults"],
+    "POST /api/runtime/profiles": ["GET /api/runtime/profiles"],
     "POST /api/plan/run": [
         "POST /api/runtime/load-profile",
         "GET /api/model",
