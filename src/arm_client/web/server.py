@@ -1,0 +1,458 @@
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from arm_client import __version__
+from arm_client.cases import (
+    cases_meta,
+    draft_request,
+    prepare_workspace,
+    run_all_cases,
+    run_case,
+)
+from arm_client.catalog import fetch_catalog, fetch_openapi
+from arm_client.http_client import ArmHttp
+from arm_client.field_choices import (
+    annotate_schema_choices,
+    apply_dof_to_schema,
+    fetch_live_options,
+    overlay_live_choices,
+    resolve_request_schema,
+)
+from arm_client.openapi_docs import all_operation_docs, schema_example
+from arm_client.paths import static_dir
+
+
+class TargetBody(BaseModel):
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    profile_id: str = Field(default="demo_6r")
+    timeout_s: float = Field(default=120.0, gt=1.0, le=600.0)
+
+
+class CatalogBody(TargetBody):
+    pass
+
+
+class ValidateBody(TargetBody):
+    include_compare: bool = True
+    include_shutdown: bool = False
+
+
+class RunCaseBody(TargetBody):
+    op: str = Field(..., description="OpenAPI op key, e.g. 'GET /api/health'")
+    auto_prereq: bool = True
+    allow_destructive: bool = False
+    reset_context: bool = False
+    body: Any = None
+    params: dict[str, Any] | None = None
+    path_params: dict[str, Any] | None = None
+    body_provided: bool = False
+    params_provided: bool = False
+
+
+class PrepareBody(TargetBody):
+    reset_context: bool = True
+
+
+class DraftBody(TargetBody):
+    op: str
+
+
+class BundleBody(TargetBody):
+    pass
+
+
+_run_lock = threading.Lock()
+_ctx_lock = threading.Lock()
+_last_report: dict[str, Any] | None = None
+_workspaces: dict[str, dict[str, Any]] = {}
+_last_case: dict[str, Any] | None = None
+_docs_cache: dict[str, dict[str, Any]] = {}
+
+
+def _ws_key(base_url: str, profile_id: str) -> str:
+    return f"{base_url.rstrip('/')}|{profile_id}"
+
+
+def _get_ctx(base_url: str, profile_id: str, *, reset: bool = False) -> dict[str, Any]:
+    key = _ws_key(base_url, profile_id)
+    with _ctx_lock:
+        if reset or key not in _workspaces:
+            _workspaces[key] = {"profile_id": profile_id}
+        return _workspaces[key]
+
+
+_META_KEYS = frozenset({"ok", "error", "source", "persisted_to", "mesh_ready", "mesh_summary"})
+
+
+def _strip_meta(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in data.items() if k not in _META_KEYS}
+
+
+def _enrich_draft_live(
+    http: ArmHttp,
+    op: str,
+    draft: dict[str, Any],
+    ctx: dict[str, Any],
+    op_docs: dict[str, Any],
+    live: dict[str, Any],
+) -> None:
+    """Prefill draft body/params from live arm state for write-back / export APIs."""
+    if not draft.get("ok"):
+        return
+
+    def _get(path: str) -> dict[str, Any] | None:
+        r = http.call("GET", path)
+        if r.ok and isinstance(r.response_json, dict):
+            return r.response_json
+        return None
+
+    if live.get("dof") and not ctx.get("dof"):
+        ctx["dof"] = live["dof"]
+
+    if op == "PUT /api/runtime/planner-backend":
+        body = draft.get("body") if isinstance(draft.get("body"), dict) else {}
+        if live.get("planner_backend"):
+            body = {**body, "backend": live["planner_backend"]}
+        draft["body"] = body or {"backend": "python"}
+        return
+
+    if op == "PUT /api/scene":
+        scene = _get("/api/scene")
+        if scene:
+            ctx["scene"] = scene
+            draft["body"] = _strip_meta(scene)
+            draft["body"].setdefault("obstacles", [])
+            draft["body_from_live"] = True
+        params = dict(draft.get("params") or {})
+        params.setdefault("persist", False)
+        draft["params"] = params
+        return
+
+    if op == "PUT /api/model/tool":
+        tool = _get("/api/model/tool")
+        if tool:
+            draft["body"] = _strip_meta(tool)
+            draft["body_from_live"] = True
+        return
+
+    if op == "PUT /api/plan/defaults":
+        defaults = _get("/api/plan/defaults")
+        if defaults:
+            draft["body"] = _strip_meta(defaults)
+            draft["body_from_live"] = True
+        return
+
+    if op == "PUT /api/plan/trajectory/defaults":
+        defaults = _get("/api/plan/trajectory/defaults")
+        if defaults:
+            draft["body"] = _strip_meta(defaults)
+            draft["body_from_live"] = True
+        return
+
+    if op in {"POST /api/plan/export/json", "POST /api/plan/export/png"}:
+        body = dict(draft.get("body") or {})
+        if live.get("job_id"):
+            body.setdefault("job_id", live["job_id"])
+        if op.endswith("png"):
+            body.setdefault("views", ["workspace", "joints", "tree"])
+        draft["body"] = body
+        return
+
+    if op == "POST /api/plan/compare/select":
+        body = dict(draft.get("body") or {})
+        if live.get("last_algorithm"):
+            body.setdefault("algorithm", live["last_algorithm"])
+        if live.get("job_id"):
+            body.setdefault("job_id", live["job_id"])
+        draft["body"] = body
+        return
+
+    if op == "POST /api/runtime/load-profile":
+        body = dict(draft.get("body") or {})
+        body.setdefault("id", ctx.get("profile_id") or "demo_6r")
+        draft["body"] = body
+        return
+
+
+def create_app(
+    *,
+    default_base_url: str = "http://127.0.0.1:7050",
+    config: dict[str, Any] | None = None,
+) -> FastAPI:
+    cfg = config or {}
+    suite_cfg = cfg.get("suite") if isinstance(cfg.get("suite"), dict) else {}
+    target_cfg = cfg.get("target") if isinstance(cfg.get("target"), dict) else {}
+
+    app = FastAPI(
+        title="arm-client",
+        version=__version__,
+        description="Per-API unit test console for arm-planner (:7051).",
+    )
+    static = static_dir()
+    app.mount("/static", StaticFiles(directory=str(static)), name="static")
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> HTMLResponse:
+        return HTMLResponse((static / "index.html").read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "app": "arm-client",
+            "version": __version__,
+            "default_target": default_base_url,
+        }
+
+    @app.get("/api/defaults")
+    def defaults() -> dict[str, Any]:
+        return {
+            "base_url": default_base_url
+            or target_cfg.get("base_url")
+            or "http://127.0.0.1:7050",
+            "profile_id": suite_cfg.get("profile_id") or "demo_6r",
+            "include_compare": bool(suite_cfg.get("include_compare", True)),
+            "include_shutdown": bool(suite_cfg.get("include_shutdown", False)),
+            "timeout_s": float(target_cfg.get("timeout_s") or 120),
+        }
+
+    @app.get("/api/cases")
+    def get_cases(profile_id: str = "demo_6r") -> dict[str, Any]:
+        cases = cases_meta(profile_id=profile_id, include_shutdown=True)
+        return {"ok": True, "count": len(cases), "cases": cases}
+
+    @app.post("/api/cases/bundle")
+    def cases_bundle(body: BundleBody) -> dict[str, Any]:
+        """Cases + OpenAPI docs/schemas from target arm (for UI descriptions)."""
+        cases = cases_meta(profile_id=body.profile_id, include_shutdown=True)
+        live: dict[str, Any] = {}
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                doc = fetch_openapi(http)
+                try:
+                    live = fetch_live_options(http)
+                except Exception:
+                    live = {}
+            docs = all_operation_docs(doc)
+            _docs_cache[body.base_url.rstrip("/")] = docs
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        field_choices = (live.get("field_choices") or {}) if isinstance(live, dict) else {}
+        dof = 6
+        try:
+            dof = int(live.get("dof") or 6)
+        except (TypeError, ValueError):
+            dof = 6
+        enriched = []
+        for c in cases:
+            d = dict(docs.get(c["key"]) or {})
+            raw_schema = d.get("request_schema")
+            resolved = resolve_request_schema(c["key"], raw_schema)
+            if resolved:
+                sch = annotate_schema_choices(resolved)
+                sch = apply_dof_to_schema(sch, dof)
+                overlay_live_choices(sch, field_choices)
+                d["request_schema"] = sch
+            example = (
+                schema_example(d.get("request_schema")) if d.get("request_schema") else None
+            )
+            enriched.append(
+                {
+                    **c,
+                    "summary": d.get("summary") or c.get("title") or "",
+                    "description": d.get("description") or "",
+                    "tags": d.get("tags") or [c.get("group")],
+                    "docs": d,
+                    "schema_example": example,
+                }
+            )
+        return {
+            "ok": True,
+            "count": len(enriched),
+            "cases": enriched,
+            "live_options": live,
+            "openapi_title": (doc.get("info") or {}).get("title"),
+            "openapi_version": (doc.get("info") or {}).get("version"),
+        }
+
+    @app.post("/api/live-options")
+    def live_options(body: TargetBody) -> dict[str, Any]:
+        try:
+            with ArmHttp(body.base_url, timeout_s=min(body.timeout_s, 30)) as http:
+                return {"ok": True, **fetch_live_options(http)}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/cases/draft")
+    def cases_draft(body: DraftBody) -> dict[str, Any]:
+        ctx = _get_ctx(body.base_url, body.profile_id)
+        draft = draft_request(body.op, ctx=ctx, profile_id=body.profile_id)
+        docs = _docs_cache.get(body.base_url.rstrip("/"))
+        if docs is None:
+            try:
+                with ArmHttp(body.base_url, timeout_s=min(body.timeout_s, 30)) as http:
+                    docs = all_operation_docs(fetch_openapi(http))
+                _docs_cache[body.base_url.rstrip("/")] = docs
+            except Exception:
+                docs = {}
+        op_docs = dict((docs or {}).get(body.op) or {})
+        live: dict[str, Any] = {}
+        try:
+            with ArmHttp(body.base_url, timeout_s=min(body.timeout_s, 20)) as http:
+                live = fetch_live_options(http)
+                try:
+                    _enrich_draft_live(http, body.op, draft, ctx, op_docs, live)
+                except Exception:
+                    pass
+        except Exception:
+            live = {}
+
+        if op_docs:
+            op_docs["request_schema"] = resolve_request_schema(
+                body.op, op_docs.get("request_schema")
+            )
+            if op_docs.get("request_schema"):
+                sch = annotate_schema_choices(op_docs["request_schema"])
+                dof = live.get("dof") or ctx.get("dof") or 6
+                try:
+                    dof_i = int(dof)
+                except (TypeError, ValueError):
+                    dof_i = 6
+                sch = apply_dof_to_schema(sch, dof_i)
+                overlay_live_choices(sch, live.get("field_choices") or {})
+                op_docs["request_schema"] = sch
+
+        # OpenAPI 无 requestBody → 不展示/不发送 body
+        has_body_schema = bool(op_docs.get("request_schema"))
+        draft["expects_body"] = has_body_schema or bool(op_docs.get("request_required"))
+        if not draft["expects_body"]:
+            draft["body"] = None
+        elif draft.get("ok") and draft.get("body") is None and has_body_schema:
+            draft["body"] = schema_example(op_docs["request_schema"])
+            draft["body_from_schema"] = True
+
+        if ctx.get("session_id") and "{session_id}" in body.op:
+            draft.setdefault("path_params", {})
+            draft["path_params"].setdefault("session_id", ctx["session_id"])
+
+        draft["docs"] = op_docs
+        draft["live_options"] = {
+            k: live.get(k)
+            for k in ("dof", "job_id", "last_algorithm", "planner_backend", "profiles")
+            if live.get(k) is not None
+        }
+        return draft
+
+    @app.get("/api/last-report")
+    def last_report() -> dict[str, Any]:
+        return {"ok": True, "report": _last_report, "last_case": _last_case}
+
+    @app.get("/api/workspace")
+    def workspace(
+        base_url: str = "http://127.0.0.1:7050", profile_id: str = "demo_6r"
+    ) -> dict[str, Any]:
+        ctx = _get_ctx(base_url, profile_id)
+        from arm_client.cases import _ctx_public
+
+        return {"ok": True, "context": _ctx_public(ctx)}
+
+    @app.post("/api/catalog")
+    def catalog(body: CatalogBody) -> dict[str, Any]:
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                cat = fetch_catalog(http)
+            return {"ok": True, "catalog": cat.to_dict()}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/prepare")
+    def prepare(body: PrepareBody) -> dict[str, Any]:
+        if not _run_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="another run in progress")
+        try:
+            ctx = _get_ctx(
+                body.base_url, body.profile_id, reset=body.reset_context
+            )
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                out = prepare_workspace(
+                    http, ctx=ctx, profile_id=body.profile_id
+                )
+            return out
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            _run_lock.release()
+
+    @app.post("/api/cases/run")
+    def cases_run(body: RunCaseBody) -> dict[str, Any]:
+        global _last_case
+        if not _run_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="another run in progress")
+        try:
+            ctx = _get_ctx(
+                body.base_url, body.profile_id, reset=body.reset_context
+            )
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                out = run_case(
+                    http,
+                    body.op,
+                    ctx=ctx,
+                    profile_id=body.profile_id,
+                    auto_prereq=body.auto_prereq,
+                    allow_destructive=body.allow_destructive,
+                    body=body.body,
+                    params=body.params,
+                    path_params=body.path_params,
+                    body_provided=body.body_provided,
+                    params_provided=body.params_provided,
+                )
+            _last_case = out
+            return out
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            _run_lock.release()
+
+    @app.post("/api/validate")
+    def validate(body: ValidateBody) -> dict[str, Any]:
+        global _last_report
+        if not _run_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="validation already running")
+        try:
+            ctx = _get_ctx(body.base_url, body.profile_id, reset=True)
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                payload = run_all_cases(
+                    http,
+                    profile_id=body.profile_id,
+                    include_shutdown=body.include_shutdown,
+                    include_compare=body.include_compare,
+                )
+            ctx.update(
+                {
+                    "plan_ok": bool((payload.get("context") or {}).get("plan_ok")),
+                    "dof": (payload.get("context") or {}).get("dof"),
+                    "adapter_id": (payload.get("context") or {}).get("adapter_id"),
+                    "session_id": (payload.get("context") or {}).get("session_id"),
+                    "_passed_ops": sorted((payload.get("by_op") or {}).keys()),
+                }
+            )
+            _last_report = payload
+            return {"ok": bool(payload.get("ok")), "report": payload}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            _run_lock.release()
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> FileResponse:
+        return FileResponse(static / "icons" / "favicon.png")
+
+    return app

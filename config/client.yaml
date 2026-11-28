@@ -1,0 +1,16 @@
+# arm-client defaults — target is the sibling arm-planner service
+target:
+  base_url: "http://127.0.0.1:7050"
+  timeout_s: 120.0
+
+server:
+  host: "127.0.0.1"
+  port: 7051
+
+suite:
+  profile_id: "demo_6r"
+  # skip destructive endpoints unless explicitly enabled
+  include_shutdown: false
+  # skip long compare if false
+  include_compare: true
+  plan_timeout_s: 90.0

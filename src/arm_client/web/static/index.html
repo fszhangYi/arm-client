@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>arm-client</title>
+  <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261128d" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img class="icon-lg" src="/static/icons/brand.png" alt="" />
+        <span>arm-client</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="healthPill" class="pill warn">
+          <img class="icon" src="/static/icons/health-warn.png" alt="" />
+          idle
+        </span>
+        <span id="ctxPill" class="pill">ctx —</span>
+        <span id="targetPill" class="pill">target —</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel">
+        <h2><img class="icon" src="/static/icons/adapter.png" alt="" /> Target</h2>
+        <p class="hint">点选 API 查看说明；POST/PUT 用「表单」选参数（与 Raw JSON 双向同步），列表字段提供全部可选值。</p>
+        <label>Base URL
+          <input id="baseUrl" type="text" value="http://127.0.0.1:7050" spellcheck="false" />
+        </label>
+        <label>Profile
+          <select id="profileId">
+            <option value="demo_6r">demo_6r</option>
+            <option value="elite_cs66">elite_cs66</option>
+          </select>
+        </label>
+        <label>Timeout (s)
+          <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
+        </label>
+        <label class="check"><input id="autoPrereq" type="checkbox" checked /> 单测自动补前置</label>
+        <label class="check"><input id="includeShutdown" type="checkbox" /> 允许 shutdown</label>
+        <div class="row">
+          <button id="btnLoad" class="btn" type="button">
+            <img class="icon" src="/static/icons/refresh.png" alt="" /> 加载清单
+          </button>
+          <button id="btnPrepare" class="btn" type="button">
+            <img class="icon" src="/static/icons/adapter.png" alt="" /> 准备工作区
+          </button>
+        </div>
+        <div class="row">
+          <button id="btnRunAll" class="btn primary" type="button">
+            <img class="icon" src="/static/icons/run.png" alt="" /> 全部单测
+          </button>
+        </div>
+        <div class="summary-grid" style="margin-top:12px">
+          <div class="metric"><div class="k">APIs</div><div id="mTotal" class="v">—</div></div>
+          <div class="metric"><div class="k">Tested</div><div id="mTested" class="v">—</div></div>
+          <div class="metric"><div class="k">Pass</div><div id="mPass" class="v">—</div></div>
+          <div class="metric"><div class="k">Fail</div><div id="mFail" class="v">—</div></div>
+        </div>
+      </section>
+
+      <section class="panel grow">
+        <h2><img class="icon" src="/static/icons/verify.png" alt="" /> APIs</h2>
+        <div id="caseList" class="case-list"></div>
+      </section>
+
+      <section class="panel grow detail-panel">
+        <h2><img class="icon" src="/static/icons/metrics.png" alt="" /> API 说明 / 请求 / 结果</h2>
+
+        <div id="docBox" class="doc-box">
+          <div id="docTitle" class="doc-title muted">选择左侧某个 API</div>
+          <div id="docBrief" class="doc-brief muted">每个接口都有简要说明；点「详细说明」展开字段、前置与更多文档。</div>
+          <details id="docDetails" class="doc-details hidden">
+            <summary>详细说明</summary>
+            <div id="docDetailBody" class="doc-detail-body"></div>
+          </details>
+        </div>
+
+        <div id="reqBox" class="req-box hidden">
+          <div class="subhead">Request</div>
+          <div id="pathParamsHost" class="field-grid hidden"></div>
+          <div id="queryParamsHost" class="field-grid hidden"></div>
+
+          <div id="bodySection" class="hidden">
+            <div class="req-tabs">
+              <button type="button" class="tab active" data-req-tab="form">表单</button>
+              <button type="button" class="tab" data-req-tab="raw">Raw JSON</button>
+            </div>
+            <div id="formPane" class="form-pane"></div>
+            <div id="rawBodyPane" class="hidden">
+              <textarea id="bodyEditor" class="code-edit" spellcheck="false" rows="12"></textarea>
+              <div id="bodySyncHint" class="sync-hint muted"></div>
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="btnFillDefault" class="btn" type="button">填入默认</button>
+            <button id="btnFillSchema" class="btn" type="button">按 Schema 示例</button>
+            <button id="btnTest" class="btn primary" type="button">
+              <img class="icon" src="/static/icons/run.png" alt="" /> Test
+            </button>
+          </div>
+        </div>
+
+        <div class="result-tabs">
+          <button type="button" class="tab active" data-tab="viz">可视化</button>
+          <button type="button" class="tab" data-tab="raw">Raw JSON</button>
+        </div>
+        <div id="vizPane" class="result-pane"></div>
+        <pre id="rawPane" class="detail result-pane hidden">尚无结果。</pre>
+      </section>
+    </main>
+  </div>
+  <script src="/static/js/form_sync.js?v=20261128d"></script>
+  <script src="/static/js/app.js?v=20261128d"></script>
+</body>
+</html>
