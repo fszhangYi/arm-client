@@ -1,4 +1,4 @@
-"""Upload EC616 via API, plan, fetch trajectory; print call log for client repro."""
+"""Upload EC616 via API, plan, fetch trajectory, download multi-cam MP4."""
 from __future__ import annotations
 
 import json
@@ -12,6 +12,7 @@ CASE = Path(r"c:\Users\user\Desktop\arm-client\config\cases\elite_ec616")
 ROBOT = CASE / "robot.yaml"
 AG95 = CASE / "models" / "ec616" / "meshes" / "AG95.STL"
 URDF = CASE / "models" / "ec616" / "ec616.urdf"
+VIDEO_OUT = CASE / "ec616_playback.mp4"
 
 START = [
     round(x * math.pi / 180, 12)
@@ -34,7 +35,7 @@ def call(method: str, path: str, body: dict | None = None) -> dict:
         headers={"Content-Type": "application/json", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             raw = resp.read().decode("utf-8")
             out = json.loads(raw) if raw else {}
             entry = {
@@ -50,6 +51,43 @@ def call(method: str, path: str, body: dict | None = None) -> dict:
         raw = e.read().decode("utf-8", errors="replace")
         CALLS.append({"method": method, "path": path, "status": e.code, "body": body, "error": raw[:800]})
         print(f"FAIL {method} {path} -> {e.code}\n{raw[:800]}")
+        raise SystemExit(1) from e
+
+
+def download_video(path: str, body: dict, out_file: Path) -> dict:
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        BASE + path,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "video/mp4,application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            blob = resp.read()
+            out_file.write_bytes(blob)
+            meta = {
+                "method": "POST",
+                "path": path,
+                "status": resp.status,
+                "body": body,
+                "saved_to": str(out_file),
+                "size_bytes": len(blob),
+                "content_type": resp.headers.get("Content-Type"),
+                "x_video_job_id": resp.headers.get("X-Video-Job-Id"),
+                "x_video_duration_s": resp.headers.get("X-Video-Duration-S"),
+                "x_video_cameras": resp.headers.get("X-Video-Cameras"),
+            }
+            CALLS.append({k: meta[k] for k in ("method", "path", "status", "body", "saved_to", "size_bytes")})
+            print(
+                f"OK POST {path} -> {resp.status} saved {out_file} "
+                f"({len(blob)} bytes, dur={meta['x_video_duration_s']}s cams={meta['x_video_cameras']})"
+            )
+            return meta
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        CALLS.append({"method": "POST", "path": path, "status": e.code, "body": body, "error": raw[:800]})
+        print(f"FAIL POST {path} -> {e.code}\n{raw[:800]}")
         raise SystemExit(1) from e
 
 
@@ -181,6 +219,23 @@ def main() -> None:
         "collision_ok=",
         (traj.get("collision_verify") or {}).get("ok"),
     )
+
+    # 6c) Multi-camera video download (POST /api/plan/last/video → MP4)
+    video_body = {
+        "source": "trajectory",
+        "speed": 1.0,
+        "fps": 24,
+        "width": 1280,
+        "height": 720,
+        "cameras": ["iso", "front", "side", "top"],
+        "layout": "grid",
+        "show_path": True,
+        "show_traj": True,
+        "max_duration_s": 60,
+        "job_id": plan.get("job_id"),
+    }
+    vmeta = download_video("/api/plan/last/video", video_body, VIDEO_OUT)
+    print("video file=", VIDEO_OUT, "bytes=", vmeta.get("size_bytes"))
 
     # 7) Cleanup temp profile (optional for manual repro — keep listed then delete)
     deleted = call("DELETE", "/api/runtime/profiles/tmp_ec616_client")

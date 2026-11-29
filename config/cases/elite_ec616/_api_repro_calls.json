@@ -154,6 +154,31 @@
     "body": null
   },
   {
+    "method": "POST",
+    "path": "/api/plan/last/video",
+    "status": 200,
+    "body": {
+      "source": "trajectory",
+      "speed": 1.0,
+      "fps": 24,
+      "width": 1280,
+      "height": 720,
+      "cameras": [
+        "iso",
+        "front",
+        "side",
+        "top"
+      ],
+      "layout": "grid",
+      "show_path": true,
+      "show_traj": true,
+      "max_duration_s": 60,
+      "job_id": "0f5a1b02-7611-45e8-8d76-ecd1f68be8d2"
+    },
+    "saved_to": "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\elite_ec616\\ec616_playback.mp4",
+    "size_bytes": 134954
+  },
+  {
     "method": "DELETE",
     "path": "/api/runtime/profiles/tmp_ec616_client",
     "status": 200,

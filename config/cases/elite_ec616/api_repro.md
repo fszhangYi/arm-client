@@ -210,6 +210,37 @@ elite_ec616/
 
 需要全量采样时改用 `include_samples=true`。
 
+### 步骤 6c — 多机位录像并下载 MP4
+
+`POST /api/plan/last/video`（响应体为 `video/mp4` 附件，不是 JSON）
+
+录像优先用 **PyQt WebEngine 打开 `/render/video.html`**，抓取与 GUI 相同的 Three.js 画布（URDF/工具 STL、障碍物、路径/轨迹）；失败时才回退 pyvista 离屏。
+
+```json
+{
+  "source": "trajectory",
+  "speed": 1.0,
+  "fps": 24,
+  "width": 1280,
+  "height": 720,
+  "cameras": ["iso", "front", "side", "top"],
+  "layout": "grid",
+  "show_path": true,
+  "show_traj": true,
+  "max_duration_s": 60
+}
+```
+
+保存到本目录 `ec616_playback.mp4`（脚本默认路径）。仅元数据可用 `POST /api/plan/last/video/meta`。
+
+```bash
+curl -X POST http://127.0.0.1:7050/api/plan/last/video \
+  -H "Content-Type: application/json" \
+  -d @- -o ec616_playback.mp4 <<'EOF'
+{"source":"trajectory","speed":1,"fps":24,"cameras":["iso","front","side","top"],"layout":"grid"}
+EOF
+```
+
 ### 步骤 7 — 清理临时构型
 
 `DELETE /api/runtime/profiles/tmp_ec616_client`
@@ -245,6 +276,7 @@ elite_ec616/
 | 5 | POST | `/api/plan/run` | 规划（自动生成轨迹） |
 | 6a | GET | `/api/plan/last` | 路径结果 |
 | 6b | GET | `/api/plan/last/trajectory?include_samples=false` | 时间轨迹 |
+| 6c | POST | `/api/plan/last/video` | 多机位 MP4 下载 → `ec616_playback.mp4` |
 | 7 | DELETE | `/api/runtime/profiles/tmp_ec616_client` | 删除临时构型 |
 
 ---
