@@ -36,6 +36,8 @@
     };
   }
 
+  const Ux = window.ArmClientUx || null;
+
   function setHealth(kind, text) {
     const el = $("healthPill");
     el.className = `pill ${kind}`;
@@ -45,7 +47,26 @@
         : kind === "fail"
           ? "/static/icons/cancel.png"
           : "/static/icons/health-warn.png";
-    el.innerHTML = `<img class="icon" src="${icon}" alt="" /> ${escapeHtml(text)}`;
+    el.innerHTML = `<img class="icon" src="${icon}" alt="" /> <span id="healthText">${escapeHtml(
+      text
+    )}</span>`;
+  }
+
+  function toast(msg, kind) {
+    if (Ux && Ux.notify && kind && kind !== "info") Ux.notify(msg, kind);
+  }
+
+  function wf(patch, hint) {
+    if (Ux && Ux.setWorkflowSteps) Ux.setWorkflowSteps(patch, hint);
+  }
+
+  function persistTargetPrefs() {
+    if (!Ux || !Ux.savePrefs) return;
+    Ux.savePrefs({
+      baseUrl: $("baseUrl").value.trim(),
+      profileId: $("profileId").value,
+    });
+    if (Ux.syncTargetDocsLinks) Ux.syncTargetDocsLinks($("baseUrl").value.trim());
   }
 
   function setBusy(on) {
@@ -84,14 +105,14 @@
 
   function updateCtx(ctx) {
     if (!ctx) {
-      $("ctxPill").textContent = "ctx —";
+      $("ctxPill").textContent = "上下文 —";
       return;
     }
     const bits = [
-      ctx.plan_ok ? "plan✓" : "plan·",
-      ctx.session_id ? `sess ${String(ctx.session_id).slice(0, 8)}` : "sess·",
+      ctx.plan_ok ? "规划✓" : "规划·",
+      ctx.session_id ? `会话 ${String(ctx.session_id).slice(0, 8)}` : "会话·",
       ctx.session_phase ? ctx.session_phase : null,
-      ctx.dof != null ? `dof=${ctx.dof}` : null,
+      ctx.dof != null ? `自由度=${ctx.dof}` : null,
     ].filter(Boolean);
     $("ctxPill").textContent = bits.join(" · ");
   }
@@ -99,21 +120,61 @@
   function statusLabel(st) {
     if (!st) return { cls: "idle", text: "—" };
     if (st === "running") return { cls: "run", text: "…" };
-    if (st === "passed") return { cls: "ok", text: "OK" };
-    if (st === "failed") return { cls: "fail", text: "FAIL" };
-    if (st === "skipped") return { cls: "skip", text: "SKIP" };
+    if (st === "passed") return { cls: "ok", text: "通过" };
+    if (st === "failed") return { cls: "fail", text: "失败" };
+    if (st === "skipped") return { cls: "skip", text: "跳过" };
     return { cls: "idle", text: "—" };
+  }
+
+  function filteredCases() {
+    const q = (($("apiFilter") && $("apiFilter").value) || "").trim().toLowerCase();
+    const group = ($("apiGroupFilter") && $("apiGroupFilter").value) || "";
+    const failOnly = $("apiFailOnly") && $("apiFailOnly").checked;
+    return cases.filter((c) => {
+      if (group && c.group !== group) return false;
+      if (failOnly) {
+        const st = resultsByOp[c.key] && resultsByOp[c.key].status;
+        if (st !== "failed") return false;
+      }
+      if (!q) return true;
+      const hay = [c.method, c.path_template, c.summary, c.title, c.key]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+  }
+
+  function refreshGroupFilter() {
+    const sel = $("apiGroupFilter");
+    if (!sel) return;
+    const cur = sel.value;
+    const groups = [];
+    cases.forEach((c) => {
+      if (c.group && groups.indexOf(c.group) < 0) groups.push(c.group);
+    });
+    sel.innerHTML =
+      '<option value="">全部分组</option>' +
+      groups.map((g) => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("");
+    if (cur && groups.indexOf(cur) >= 0) sel.value = cur;
   }
 
   function renderCases() {
     const host = $("caseList");
     host.innerHTML = "";
     if (!cases.length) {
-      host.innerHTML = `<div class="case-row"><div class="path muted">先点「加载清单」。</div></div>`;
+      host.innerHTML = `<div class="empty-state"><div class="empty-title">尚无接口清单</div><p class="empty-desc">左侧确认服务地址后点「加载清单」。</p></div>`;
+      updateSummary();
+      return;
+    }
+    const list = filteredCases();
+    if (!list.length) {
+      host.innerHTML = `<div class="empty-state"><div class="empty-title">无匹配接口</div><p class="empty-desc">调整搜索词、分组或取消「仅失败」。</p></div>`;
+      updateSummary();
       return;
     }
     let lastGroup = null;
-    for (const c of cases) {
+    for (const c of list) {
       if (c.group !== lastGroup) {
         lastGroup = c.group;
         const g = document.createElement("div");
@@ -138,7 +199,7 @@
           <span class="sub">${escapeHtml(title)}</span>
         </div>
         <div class="status ${st.cls}">${st.text}</div>
-        <button class="btn tiny primary" type="button">Test</button>
+        <button class="btn tiny primary" type="button">单测</button>
       `;
       row.addEventListener("click", (ev) => {
         if (ev.target.closest("button")) return;
@@ -188,10 +249,10 @@
     const details = $("docDetails");
     const body = $("docDetailBody");
     if (!c) {
-      $("docTitle").textContent = "选择左侧某个 API";
+      $("docTitle").textContent = "尚未选择接口";
       $("docTitle").className = "doc-title muted";
       $("docBrief").textContent =
-        "每个接口都有简要说明；点「详细说明」展开字段、前置与更多文档。";
+        "先「加载清单」，再在中间列表点选；每个接口有简要说明，可展开详细字段。";
       $("docBrief").className = "doc-brief muted";
       details.classList.add("hidden");
       details.open = false;
@@ -708,18 +769,23 @@
   async function loadDefaults() {
     try {
       const d = await (await fetch("/api/defaults")).json();
-      if (d.base_url) $("baseUrl").value = d.base_url;
-      if (d.profile_id) $("profileId").value = d.profile_id;
+      const prefs = (Ux && Ux.loadPrefs && Ux.loadPrefs()) || {};
+      if (prefs.baseUrl) $("baseUrl").value = prefs.baseUrl;
+      else if (d.base_url) $("baseUrl").value = d.base_url;
+      if (prefs.profileId) $("profileId").value = prefs.profileId;
+      else if (d.profile_id) $("profileId").value = d.profile_id;
       if (d.timeout_s) $("timeoutS").value = d.timeout_s;
       if (typeof d.include_shutdown === "boolean")
         $("includeShutdown").checked = d.include_shutdown;
-      $("targetPill").textContent = `target ${d.base_url || ""}`;
+      $("targetPill").textContent = `目标 ${$("baseUrl").value || ""}`;
+      persistTargetPrefs();
     } catch (_) {}
   }
 
   async function loadCases() {
     setBusy(true);
-    setHealth("warn", "load…");
+    setHealth("warn", "加载清单…");
+    persistTargetPrefs();
     try {
       const r = await fetch("/api/cases/bundle", {
         method: "POST",
@@ -735,21 +801,33 @@
       resultsByOp = {};
       selectedOp = null;
       currentDraft = null;
+      refreshGroupFilter();
       renderCases();
       showDocs(null);
       $("reqBox").classList.add("hidden");
-      $("vizPane").innerHTML = `<div class="muted">已加载 ${cases.length} 个 API（含 OpenAPI 说明）。点左侧查看并 Test。</div>`;
+      $("vizPane").innerHTML = `<div class="empty-state"><div class="empty-title">已加载 ${cases.length} 个接口</div><p class="empty-desc">在中间列表点选，右侧查看说明后点「单测」。</p></div>`;
       $("rawPane").textContent = JSON.stringify(
         { count: cases.length, title: data.openapi_title, version: data.openapi_version },
         null,
         2
       );
-      setHealth("ok", `${cases.length} cases`);
-      $("targetPill").textContent = `target ${target().base_url}`;
+      setHealth("ok", `清单 ${cases.length}`);
+      $("targetPill").textContent = `目标 ${target().base_url}`;
+      wf(
+        { connect: true, catalog: true },
+        "③ 可「准备工作区」或「跳过准备」，再选接口单测"
+      );
+      if (Ux && Ux.markAccept) {
+        Ux.markAccept("connect", true);
+        Ux.markAccept("catalog", true);
+      }
+      toast(`已加载 ${cases.length} 个接口`, "ok");
     } catch (err) {
-      setHealth("fail", "load failed");
+      setHealth("fail", "清单失败");
       $("rawPane").textContent = String(err);
       setTab("raw");
+      toast(String(err.message || err), "err");
+      wf({ connect: false, catalog: false }, "① 检查目标 Base URL 是否已启动 Planner");
     } finally {
       setBusy(false);
     }
@@ -757,7 +835,8 @@
 
   async function prepare() {
     setBusy(true);
-    setHealth("warn", "prepare…");
+    setHealth("warn", "准备中…");
+    if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(true, "准备工作区…");
     try {
       const r = await fetch("/api/prepare", {
         method: "POST",
@@ -773,12 +852,21 @@
       renderCases();
       $("vizPane").innerHTML = visualizePayload(data.context);
       $("rawPane").textContent = JSON.stringify(data, null, 2);
-      setHealth(data.ok ? "ok" : "fail", data.ok ? "prepared" : "prepare fail");
+      setHealth(data.ok ? "ok" : "fail", data.ok ? "准备完成" : "准备失败");
+      if (data.ok) {
+        wf({ prepare: true }, "④ 工作区已就绪 · 点选接口单测或全部单测");
+        if (Ux && Ux.markAccept) Ux.markAccept("prepare", true);
+        toast("准备工作区完成", "ok");
+      } else {
+        toast("准备工作区未完全成功", "warn");
+      }
     } catch (err) {
-      setHealth("fail", "prepare error");
+      setHealth("fail", "准备出错");
       $("rawPane").textContent = String(err);
       setTab("raw");
+      toast(String(err.message || err), "err");
     } finally {
+      if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
       setBusy(false);
     }
   }
@@ -788,7 +876,9 @@
     const c = cases.find((x) => x.key === selectedOp);
     if (c && c.destructive && !$("includeShutdown").checked) {
       $("vizPane").innerHTML = `<div class="muted">破坏性 shutdown：请勾选「允许 shutdown」。</div>`;
-      setHealth("warn", "blocked");
+      setHealth("warn", "已拦截");
+      toast("已拦截 shutdown · 如需测试请勾选「允许 shutdown」", "warn");
+      if (Ux && Ux.markAccept) Ux.markAccept("shutdown_safe", true);
       return;
     }
 
@@ -798,10 +888,11 @@
     if (needsBody) {
       const parsed = parseBodyEditor();
       if (!parsed.ok) {
-        $("vizPane").innerHTML = `<div class="muted">Body JSON 无效：${escapeHtml(
+        $("vizPane").innerHTML = `<div class="muted">请求体 JSON 无效：${escapeHtml(
           parsed.error
         )}</div>`;
-        setHealth("fail", "bad json");
+        setHealth("fail", "JSON 无效");
+        toast("请求体 JSON 无效", "err");
         return;
       }
       body = parsed.value;
@@ -814,7 +905,7 @@
     setBusy(true);
     resultsByOp[selectedOp] = { status: "running" };
     renderCases();
-    setHealth("warn", "testing…");
+    setHealth("warn", "单测中…");
     try {
       const payload = {
         ...target(),
@@ -851,13 +942,23 @@
       renderCases();
       showResult(selectedOp, resultsByOp[selectedOp], data);
       setTab("viz");
-      setHealth(data.ok ? "ok" : "fail", data.ok ? "PASS" : data.error || "FAIL");
+      setHealth(data.ok ? "ok" : "fail", data.ok ? "单测通过" : data.error || "单测失败");
+      wf(
+        { test: true, report: true },
+        data.ok ? "⑤ 可查看报告；需要时运行全部单测" : "④ 单测失败 · 查看可视化/原始 JSON"
+      );
+      if (Ux && Ux.markAccept) {
+        Ux.markAccept("test", true);
+        Ux.markAccept("report", true);
+      }
+      toast(data.ok ? "单测通过" : data.error || "单测失败", data.ok ? "ok" : "err");
     } catch (err) {
       resultsByOp[selectedOp] = { status: "failed", check_error: String(err) };
       renderCases();
       $("rawPane").textContent = String(err);
       setTab("raw");
-      setHealth("fail", "error");
+      setHealth("fail", "出错");
+      toast(String(err.message || err), "err");
     } finally {
       setBusy(false);
     }
@@ -865,7 +966,8 @@
 
   async function runAll() {
     setBusy(true);
-    setHealth("warn", "run all…");
+    setHealth("warn", "全部单测…");
+    if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(true, "正在跑全部单测（请稍候）…");
     try {
       const r = await fetch("/api/validate", {
         method: "POST",
@@ -901,12 +1003,40 @@
         2
       );
       setTab("viz");
-      setHealth(report.ok ? "ok" : "fail", report.ok ? "ALL PASS" : "ALL FAIL");
+      setHealth(report.ok ? "ok" : "fail", report.ok ? "全部通过" : "存在失败");
+      wf(
+        { prepare: true, test: true, report: true },
+        report.ok ? "⑤ 全部通过 · 可勾验收" : "⑤ 有失败 · 可开「仅失败」筛选"
+      );
+      if (Ux && Ux.markAccept) {
+        Ux.markAccept("test", true);
+        Ux.markAccept("report", true);
+      }
+      toast(report.ok ? "全部单测通过" : "全部单测存在失败", report.ok ? "ok" : "warn");
+      // Scroll first failed row into view
+      const failKey = Object.keys(resultsByOp).find(
+        (k) => resultsByOp[k] && resultsByOp[k].status === "failed"
+      );
+      if (failKey) {
+        if ($("apiFailOnly")) {
+          $("apiFailOnly").checked = true;
+          renderCases();
+        }
+        const row = Array.from(document.querySelectorAll(".case-row")).find((el) =>
+          (el.querySelector(".path") || {}).textContent
+            ? true
+            : false
+        );
+        void row;
+        selectCase(failKey).catch(function () {});
+      }
     } catch (err) {
-      setHealth("fail", "error");
+      setHealth("fail", "出错");
       $("rawPane").textContent = String(err);
       setTab("raw");
+      toast(String(err.message || err), "err");
     } finally {
+      if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
       setBusy(false);
     }
   }
@@ -933,6 +1063,35 @@
   document.querySelectorAll(".req-tabs .tab").forEach((t) => {
     t.addEventListener("click", () => setReqTab(t.dataset.reqTab));
   });
+  ["apiFilter", "apiGroupFilter", "apiFailOnly"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener(id === "apiFilter" ? "input" : "change", () => renderCases());
+  });
+  $("baseUrl") &&
+    $("baseUrl").addEventListener("change", () => {
+      persistTargetPrefs();
+      $("targetPill").textContent = `目标 ${target().base_url}`;
+    });
+  $("profileId") && $("profileId").addEventListener("change", persistTargetPrefs);
 
-  loadDefaults().then(loadCases);
+  if (Ux && Ux.bindShell) {
+    Ux.bindShell({
+      loadCases: loadCases,
+      runSelected: runSelected,
+      runDemo: function () {
+        Ux.runGuidedDemo({
+          loadCases: loadCases,
+          runSelected: runSelected,
+          selectOp: selectCase,
+        });
+      },
+    });
+  }
+
+  loadDefaults()
+    .then(loadCases)
+    .then(function () {
+      if (Ux && Ux.maybeShowFirstRunCoach) Ux.maybeShowFirstRunCoach();
+    });
 })();

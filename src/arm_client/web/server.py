@@ -227,11 +227,15 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        # listen/port filled by CLI when known; UI also shows window.location
         return {
             "ok": True,
             "app": "arm-client",
             "version": __version__,
             "default_target": default_base_url,
+            "listen": getattr(app.state, "listen", None) or "127.0.0.1:7051",
+            "bind_host": getattr(app.state, "bind_host", None) or "127.0.0.1",
+            "port": getattr(app.state, "port", None) or 7051,
         }
 
     @app.get("/api/defaults")

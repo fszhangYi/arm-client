@@ -3,41 +3,62 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>arm-client</title>
+  <title>Arm Client · API 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261128e" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261129c1" />
 </head>
 <body>
   <div class="app">
     <header class="topbar">
       <div class="brand">
         <img class="icon-lg" src="/static/icons/brand.png" alt="" />
-        <span>arm-client</span>
+        <div class="brand-text">
+          <span class="brand-name">Arm Client</span>
+          <span class="brand-tag">目标 API 验证控制台 · 对接 Planner</span>
+        </div>
       </div>
       <div class="topbar-actions">
         <span id="healthPill" class="pill warn">
           <img class="icon" src="/static/icons/health-warn.png" alt="" />
-          idle
+          <span id="healthText">待命</span>
         </span>
-        <span id="ctxPill" class="pill">ctx —</span>
-        <span id="targetPill" class="pill">target —</span>
+        <span id="ctxPill" class="pill" title="目标工作区上下文">上下文 —</span>
+        <span id="targetPill" class="pill" title="目标 Base URL">目标 —</span>
+        <button id="btnDemo" class="btn compact primary" type="button" title="分步演示：框出设置区并说明">演示</button>
+        <button id="btnAccept" class="btn compact" type="button" title="验收清单">验收</button>
+        <button id="btnTheme" class="btn compact" type="button" title="切换浅色/深色">浅色</button>
+        <a id="linkTargetDocs" class="btn compact" href="http://127.0.0.1:7050/docs" target="_blank" rel="noopener" title="打开目标服务 Swagger">目标 API</a>
+        <button id="btnHelp" class="btn compact" type="button" title="快捷键与帮助 (?)" aria-label="帮助">?</button>
       </div>
     </header>
 
+    <nav class="workflow" aria-label="验证流程">
+      <ol class="workflow-steps">
+        <li class="workflow-step" data-step="connect"><span class="wf-num">1</span><span class="wf-label">连接</span></li>
+        <li class="workflow-step" data-step="catalog"><span class="wf-num">2</span><span class="wf-label">清单</span></li>
+        <li class="workflow-step" data-step="prepare"><span class="wf-num">3</span><span class="wf-label">准备</span></li>
+        <li class="workflow-step" data-step="test"><span class="wf-num">4</span><span class="wf-label">测试</span></li>
+        <li class="workflow-step" data-step="report"><span class="wf-num">5</span><span class="wf-label">报告</span></li>
+      </ol>
+      <div class="workflow-right">
+        <p id="workflowHint" class="workflow-hint muted">确认目标地址后点「加载清单」；也可点「演示」慢速巡览。</p>
+      </div>
+    </nav>
+
     <main class="layout">
-      <section class="panel">
-        <h2><img class="icon" src="/static/icons/adapter.png" alt="" /> Target</h2>
-        <p class="hint">点选 API 查看说明；POST/PUT 用「表单」选参数（与 Raw JSON 双向同步），列表字段提供全部可选值。</p>
-        <label>Base URL
+      <section class="panel" id="targetPanel">
+        <h2><img class="icon" src="/static/icons/adapter.png" alt="" />目标服务</h2>
+        <p class="hint">点选中间 API 看说明；POST/PUT 用表单（与原始 JSON 双向同步）。</p>
+        <label>服务地址 Base URL
           <input id="baseUrl" type="text" value="http://127.0.0.1:7050" spellcheck="false" />
         </label>
-        <label>Profile
+        <label>构型 Profile
           <select id="profileId">
             <option value="demo_6r">demo_6r</option>
             <option value="elite_cs66">elite_cs66</option>
           </select>
         </label>
-        <label>Timeout (s)
+        <label>超时 Timeout (s)
           <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
         </label>
         <label class="check"><input id="autoPrereq" type="checkbox" checked /> 单测自动补前置</label>
@@ -51,29 +72,42 @@
           </button>
         </div>
         <div class="row">
+          <button id="btnSkipPrepare" class="btn ghost compact" type="button" title="标记准备步完成并进入测试">跳过准备</button>
           <button id="btnRunAll" class="btn primary" type="button">
             <img class="icon" src="/static/icons/run.png" alt="" /> 全部单测
           </button>
         </div>
-        <div class="summary-grid" style="margin-top:12px">
-          <div class="metric"><div class="k">APIs</div><div id="mTotal" class="v">—</div></div>
-          <div class="metric"><div class="k">Tested</div><div id="mTested" class="v">—</div></div>
-          <div class="metric"><div class="k">Pass</div><div id="mPass" class="v">—</div></div>
-          <div class="metric"><div class="k">Fail</div><div id="mFail" class="v">—</div></div>
+        <div id="taskProgress" class="task-progress" hidden>
+          <div class="task-progress-track"><div id="taskProgressBar" class="task-progress-bar"></div></div>
+          <div class="muted" id="taskProgressLabel">处理中…</div>
         </div>
+        <div class="summary-grid" style="margin-top:12px">
+          <div class="metric"><div class="k">接口数</div><div id="mTotal" class="v">—</div></div>
+          <div class="metric"><div class="k">已测</div><div id="mTested" class="v">—</div></div>
+          <div class="metric"><div class="k">通过</div><div id="mPass" class="v">—</div></div>
+          <div class="metric"><div class="k">失败</div><div id="mFail" class="v">—</div></div>
+        </div>
+        <p class="muted cases-link">客户端案例包：<code>config/cases/</code>（见仓库 README）</p>
       </section>
 
-      <section class="panel grow">
-        <h2><img class="icon" src="/static/icons/verify.png" alt="" /> APIs</h2>
+      <section class="panel grow" id="apisPanel">
+        <h2><img class="icon" src="/static/icons/verify.png" alt="" />接口列表</h2>
+        <div class="list-toolbar">
+          <input id="apiFilter" type="search" placeholder="搜索 method / path / 说明" aria-label="搜索接口" />
+          <select id="apiGroupFilter" title="按分组筛选">
+            <option value="">全部分组</option>
+          </select>
+          <label class="check inline-check"><input id="apiFailOnly" type="checkbox" /> 仅失败</label>
+        </div>
         <div id="caseList" class="case-list"></div>
       </section>
 
-      <section class="panel grow detail-panel">
-        <h2><img class="icon" src="/static/icons/metrics.png" alt="" /> API 说明 / 请求 / 结果</h2>
+      <section class="panel grow detail-panel" id="detailPanel">
+        <h2><img class="icon" src="/static/icons/metrics.png" alt="" />说明 / 请求 / 结果</h2>
 
         <div id="docBox" class="doc-box">
-          <div id="docTitle" class="doc-title muted">选择左侧某个 API</div>
-          <div id="docBrief" class="doc-brief muted">每个接口都有简要说明；点「详细说明」展开字段、前置与更多文档。</div>
+          <div id="docTitle" class="doc-title muted">尚未选择接口</div>
+          <div id="docBrief" class="doc-brief muted">先「加载清单」，再在中间列表点选；每个接口有简要说明，可展开详细字段。</div>
           <details id="docDetails" class="doc-details hidden">
             <summary>详细说明</summary>
             <div id="docDetailBody" class="doc-detail-body"></div>
@@ -81,14 +115,14 @@
         </div>
 
         <div id="reqBox" class="req-box hidden">
-          <div class="subhead">Request</div>
+          <div class="subhead">请求</div>
           <div id="pathParamsHost" class="field-grid hidden"></div>
           <div id="queryParamsHost" class="field-grid hidden"></div>
 
           <div id="bodySection" class="hidden">
             <div class="req-tabs">
               <button type="button" class="tab active" data-req-tab="form">表单</button>
-              <button type="button" class="tab" data-req-tab="raw">Raw JSON</button>
+              <button type="button" class="tab" data-req-tab="raw">原始 JSON</button>
             </div>
             <div id="formPane" class="form-pane"></div>
             <div id="rawBodyPane" class="hidden">
@@ -101,21 +135,124 @@
             <button id="btnFillDefault" class="btn" type="button">填入默认</button>
             <button id="btnFillSchema" class="btn" type="button">按 Schema 示例</button>
             <button id="btnTest" class="btn primary" type="button">
-              <img class="icon" src="/static/icons/run.png" alt="" /> Test
+              <img class="icon" src="/static/icons/run.png" alt="" /> 单测
             </button>
           </div>
         </div>
 
         <div class="result-tabs">
           <button type="button" class="tab active" data-tab="viz">可视化</button>
-          <button type="button" class="tab" data-tab="raw">Raw JSON</button>
+          <button type="button" class="tab" data-tab="raw">原始 JSON</button>
         </div>
-        <div id="vizPane" class="result-pane"></div>
+        <div id="vizPane" class="result-pane">
+          <div class="empty-state">
+            <div class="empty-title">尚无结果</div>
+            <p class="empty-desc">加载清单后选择接口并点「单测」，或运行「全部单测」。</p>
+          </div>
+        </div>
         <pre id="rawPane" class="detail result-pane hidden">尚无结果。</pre>
       </section>
     </main>
+
+    <footer class="app-footer">
+      <div class="footer-left">
+        <span id="footerVersion" class="muted">Arm Client</span>
+        <span class="footer-sep muted">·</span>
+        <a id="footerDocs" href="http://127.0.0.1:7050/docs" target="_blank" rel="noopener">目标 OpenAPI</a>
+        <span class="footer-sep muted">·</span>
+        <span class="muted">本机验证 · 非实机</span>
+      </div>
+      <div class="footer-right">
+        <span id="footerIp" class="mono" title="本控制台监听">IP —</span>
+        <span class="footer-sep muted">·</span>
+        <time id="footerClock" class="mono">—</time>
+      </div>
+    </footer>
   </div>
-  <script src="/static/js/form_sync.js?v=20261128e"></script>
-  <script src="/static/js/app.js?v=20261128e"></script>
+
+  <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="demoTour" class="demo-tour" hidden>
+    <div class="demo-ring" id="demoRing"></div>
+    <aside class="demo-annot" id="demoAnnot" role="dialog" aria-labelledby="demoAnnotTitle">
+      <div class="demo-annot-kicker" id="demoAnnotKicker">演示</div>
+      <h4 id="demoAnnotTitle"></h4>
+      <p id="demoAnnotBody" class="demo-annot-body"></p>
+      <div class="demo-annot-actions">
+        <button type="button" class="btn ghost compact" id="btnDemoSkip">结束演示</button>
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn primary compact" id="btnDemoNext">下一步</button>
+      </div>
+    </aside>
+  </div>
+
+  <div id="acceptModal" class="modal" hidden>
+    <div class="modal-backdrop" data-accept-close></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="acceptTitle">
+      <div class="modal-title-row">
+        <h3 id="acceptTitle">验收清单</h3>
+        <button type="button" class="btn compact" id="btnAcceptTheme" title="切换主题">浅色</button>
+      </div>
+      <p class="muted">对照交付项勾选；状态保存在本机浏览器。</p>
+      <ul id="acceptList" class="accept-list"></ul>
+      <div class="modal-actions">
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn primary" data-accept-close>完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="coachModal" class="modal" hidden>
+    <div class="modal-backdrop" data-coach-skip></div>
+    <div class="modal-card coach-card" role="dialog" aria-modal="true" aria-labelledby="coachTitle">
+      <div class="coach-progress"><span id="coachStepDot"></span></div>
+      <h3 id="coachTitle">欢迎使用 Arm Client</h3>
+      <p id="coachBody" class="coach-body"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-coach-skip>跳过引导</button>
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn" id="btnCoachPrev" hidden>上一步</button>
+        <button type="button" class="btn primary" id="btnCoachNext">下一步</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="helpModal" class="modal" hidden>
+    <div class="modal-backdrop" data-help-close></div>
+    <div class="modal-card help-card" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+      <h3 id="helpModalTitle">快捷键与流程</h3>
+      <div class="help-grid">
+        <div class="help-block">
+          <div class="subhead">快捷键</div>
+          <ul class="help-list">
+            <li><kbd>Ctrl</kbd>+<kbd>Enter</kbd> 对当前接口单测</li>
+            <li><kbd>L</kbd> 加载清单</li>
+            <li><kbd>?</kbd> 打开本帮助</li>
+            <li><kbd>Esc</kbd> 关闭弹窗 / 结束演示</li>
+          </ul>
+        </div>
+        <div class="help-block">
+          <div class="subhead">推荐流程（五步）</div>
+          <ol class="help-list numbered">
+            <li>连接：确认 Base URL（先开 Planner :7050）</li>
+            <li>清单：加载 OpenAPI 接口列表</li>
+            <li>准备：可选「准备工作区」或跳过</li>
+            <li>测试：点选接口「单测」或「全部单测」</li>
+            <li>报告：看可视化 / 覆盖与失败项</li>
+          </ol>
+        </div>
+      </div>
+      <p class="muted help-note">案例包见 <code>config/cases/README.md</code>。目标文档：顶栏「目标 API」。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="btnHelpDemo">跑一遍演示</button>
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn primary" data-help-close>知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/form_sync.js?v=20261129c1"></script>
+  <script src="/static/js/ux.js?v=20261129c1"></script>
+  <script src="/static/js/app.js?v=20261129c1"></script>
 </body>
 </html>

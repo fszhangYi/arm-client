@@ -143,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         port = int(args.port or server_cfg.get("port") or 7051)
         base = args.base or target.get("base_url") or "http://127.0.0.1:7050"
         app = create_app(default_base_url=base, config=cfg)
+        app.state.bind_host = host
+        app.state.port = port
+        app.state.listen = f"{host}:{port}"
         print(f"[arm-client] web http://{host}:{port}/  → target {base}")
         uvicorn.run(app, host=host, port=port, log_level="info")
         return 0
