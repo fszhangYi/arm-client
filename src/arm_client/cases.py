@@ -464,6 +464,8 @@ def run_all_cases(
     profile_id: str = "demo_6r",
     include_shutdown: bool = False,
     include_compare: bool = True,
+    should_cancel=None,
+    on_progress=None,
 ) -> dict[str, Any]:
     """Full suite (ordered) — same as validate, plus per-op map for UI buttons."""
     report = run_suite(
@@ -471,6 +473,8 @@ def run_all_cases(
         profile_id=profile_id,
         include_shutdown=include_shutdown,
         include_compare=include_compare,
+        should_cancel=should_cancel,
+        on_progress=on_progress,
     )
     by_op: dict[str, Any] = {}
     for step in report.steps:

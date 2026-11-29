@@ -419,22 +419,73 @@
     }
   }
 
+  function profileMetaList() {
+    const meta = (liveOptions && liveOptions.profile_meta) || [];
+    if (meta.length) return meta;
+    const ids = (liveOptions && liveOptions.profiles) || [];
+    const fallback = ids.length ? ids.map(String) : ["demo_6r", "elite_cs66"];
+    return fallback.map((id) => ({
+      id: String(id),
+      label: String(id),
+      builtin: id === "demo_6r" || id === "elite_cs66",
+      adapter_id: null,
+      robot_ip: null,
+      primary_port: null,
+    }));
+  }
+
+  function updateProfileAdapterHint() {
+    const hint = $("profileAdapterHint");
+    const sel = $("profileId");
+    if (!hint || !sel) return;
+    const meta = profileMetaList().find((p) => p.id === sel.value);
+    if (!meta || !meta.adapter_id) {
+      hint.hidden = true;
+      hint.textContent = "";
+      return;
+    }
+    const port =
+      meta.primary_port != null && meta.primary_port !== ""
+        ? ":" + meta.primary_port
+        : "";
+    const ip = meta.robot_ip ? meta.robot_ip + port : "（未写 IP）";
+    hint.hidden = false;
+    hint.textContent = "已绑定 adapter：" + meta.adapter_id + " · " + ip;
+  }
+
   function syncProfileSelect(preferred) {
     const sel = $("profileId");
     if (!sel) return;
-    const ids = (liveOptions && liveOptions.profiles) || [];
+    const meta = profileMetaList();
     const keep = preferred || sel.value || "demo_6r";
-    const list = ids.length ? ids.map(String) : ["demo_6r", "elite_cs66"];
-    if (!list.includes("demo_6r")) list.unshift("demo_6r");
-    if (!list.includes("elite_cs66")) list.push("elite_cs66");
+    const builtins = meta.filter((p) => !!p.builtin);
+    const users = meta.filter((p) => !p.builtin);
+    const ids = meta.map((p) => p.id);
+    if (!ids.includes("demo_6r") && !builtins.length) {
+      builtins.push({ id: "demo_6r", label: "demo_6r", builtin: true });
+    }
+    if (!ids.includes("elite_cs66") && !meta.some((p) => p.id === "elite_cs66")) {
+      builtins.push({ id: "elite_cs66", label: "elite_cs66", builtin: true });
+    }
     sel.innerHTML = "";
-    list.forEach((id) => {
-      const o = document.createElement("option");
-      o.value = id;
-      o.textContent = id;
-      sel.appendChild(o);
-    });
-    sel.value = list.includes(keep) ? keep : list[0];
+    function fillGroup(label, list) {
+      if (!list.length) return;
+      const g = document.createElement("optgroup");
+      g.label = label;
+      list.forEach((p) => {
+        const o = document.createElement("option");
+        o.value = p.id;
+        const tag = p.adapter_id ? " · " + p.adapter_id : "";
+        o.textContent = (p.label || p.id) + tag;
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    }
+    fillGroup("内置构型", builtins);
+    fillGroup("用户构型", users);
+    const allIds = Array.from(sel.querySelectorAll("option")).map((o) => o.value);
+    sel.value = allIds.includes(keep) ? keep : allIds[0] || "demo_6r";
+    updateProfileAdapterHint();
   }
 
   function renderQueryParams(qdocs, values) {
@@ -964,10 +1015,60 @@
     }
   }
 
+  let validatePollTimer = null;
+
+  function setRunAllChrome(running) {
+    const cancelBtn = $("btnCancelRunAll");
+    if (cancelBtn) cancelBtn.hidden = !running;
+    if ($("btnRunAll")) $("btnRunAll").disabled = !!running;
+  }
+
+  function stopValidatePoll() {
+    if (validatePollTimer) {
+      clearInterval(validatePollTimer);
+      validatePollTimer = null;
+    }
+  }
+
+  function startValidatePoll() {
+    stopValidatePoll();
+    validatePollTimer = setInterval(async () => {
+      try {
+        const r = await fetch("/api/validate/progress");
+        const p = await r.json();
+        if (!p || !p.running) return;
+        const cur = Number(p.current) || 0;
+        const total = Math.max(1, Number(p.total) || 1);
+        const label =
+          "全部单测 " +
+          cur +
+          "/" +
+          total +
+          (p.title ? " · " + p.title : p.op ? " · " + p.op : "");
+        if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(true, label, cur / total);
+        setHealth("warn", cur + "/" + total);
+      } catch (_) {}
+    }, 450);
+  }
+
+  async function cancelRunAll() {
+    try {
+      await fetch("/api/validate/cancel", { method: "POST" });
+      toast("已请求取消，当前步骤结束后停止", "warn");
+      if (Ux && Ux.setTaskProgress)
+        Ux.setTaskProgress(true, "正在取消全部单测…");
+    } catch (err) {
+      toast(String(err.message || err), "err");
+    }
+  }
+
   async function runAll() {
     setBusy(true);
+    setRunAllChrome(true);
     setHealth("warn", "全部单测…");
-    if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(true, "正在跑全部单测（请稍候）…");
+    if (Ux && Ux.setTaskProgress)
+      Ux.setTaskProgress(true, "正在跑全部单测…", 0.02);
+    startValidatePoll();
     try {
       const r = await fetch("/api/validate", {
         method: "POST",
@@ -984,6 +1085,7 @@
           typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
         );
       const report = data.report || {};
+      const cancelled = !!(data.cancelled || (report.context || {}).cancelled);
       resultsByOp = { ...(report.by_op || {}) };
       updateCtx(report.context);
       renderCases();
@@ -995,6 +1097,7 @@
       $("rawPane").textContent = JSON.stringify(
         {
           ok: report.ok,
+          cancelled,
           summary: report.summary,
           coverage: report.coverage,
           context: report.context,
@@ -1003,17 +1106,22 @@
         2
       );
       setTab("viz");
-      setHealth(report.ok ? "ok" : "fail", report.ok ? "全部通过" : "存在失败");
-      wf(
-        { prepare: true, test: true, report: true },
-        report.ok ? "⑤ 全部通过 · 可勾验收" : "⑤ 有失败 · 可开「仅失败」筛选"
-      );
-      if (Ux && Ux.markAccept) {
-        Ux.markAccept("test", true);
-        Ux.markAccept("report", true);
+      if (cancelled) {
+        setHealth("warn", "已取消");
+        wf({ prepare: true, test: true }, "④ 全部单测已取消 · 可查看已跑结果");
+        toast("全部单测已取消", "warn");
+      } else {
+        setHealth(report.ok ? "ok" : "fail", report.ok ? "全部通过" : "存在失败");
+        wf(
+          { prepare: true, test: true, report: true },
+          report.ok ? "⑤ 全部通过 · 可勾验收" : "⑤ 有失败 · 可开「仅失败」筛选"
+        );
+        if (Ux && Ux.markAccept) {
+          Ux.markAccept("test", true);
+          Ux.markAccept("report", true);
+        }
+        toast(report.ok ? "全部单测通过" : "全部单测存在失败", report.ok ? "ok" : "warn");
       }
-      toast(report.ok ? "全部单测通过" : "全部单测存在失败", report.ok ? "ok" : "warn");
-      // Scroll first failed row into view
       const failKey = Object.keys(resultsByOp).find(
         (k) => resultsByOp[k] && resultsByOp[k].status === "failed"
       );
@@ -1022,12 +1130,6 @@
           $("apiFailOnly").checked = true;
           renderCases();
         }
-        const row = Array.from(document.querySelectorAll(".case-row")).find((el) =>
-          (el.querySelector(".path") || {}).textContent
-            ? true
-            : false
-        );
-        void row;
         selectCase(failKey).catch(function () {});
       }
     } catch (err) {
@@ -1036,6 +1138,8 @@
       setTab("raw");
       toast(String(err.message || err), "err");
     } finally {
+      stopValidatePoll();
+      setRunAllChrome(false);
       if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
       setBusy(false);
     }
@@ -1044,6 +1148,8 @@
   $("btnLoad").addEventListener("click", loadCases);
   $("btnPrepare").addEventListener("click", prepare);
   $("btnRunAll").addEventListener("click", runAll);
+  $("btnCancelRunAll") &&
+    $("btnCancelRunAll").addEventListener("click", cancelRunAll);
   $("btnTest").addEventListener("click", runSelected);
   $("btnFillDefault").addEventListener("click", async () => {
     if (!selectedOp) return;
@@ -1073,7 +1179,11 @@
       persistTargetPrefs();
       $("targetPill").textContent = `目标 ${target().base_url}`;
     });
-  $("profileId") && $("profileId").addEventListener("change", persistTargetPrefs);
+  $("profileId") &&
+    $("profileId").addEventListener("change", function () {
+      persistTargetPrefs();
+      updateProfileAdapterHint();
+    });
 
   if (Ux && Ux.bindShell) {
     Ux.bindShell({

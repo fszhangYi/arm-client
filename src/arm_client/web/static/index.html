@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · API 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261129c1" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261129r2" />
 </head>
 <body>
   <div class="app">
@@ -53,11 +53,14 @@
           <input id="baseUrl" type="text" value="http://127.0.0.1:7050" spellcheck="false" />
         </label>
         <label>构型 Profile
-          <select id="profileId">
-            <option value="demo_6r">demo_6r</option>
-            <option value="elite_cs66">elite_cs66</option>
+          <select id="profileId" title="内置 / 用户构型（加载清单后分组）">
+            <optgroup label="内置构型">
+              <option value="demo_6r">demo_6r</option>
+              <option value="elite_cs66">elite_cs66</option>
+            </optgroup>
           </select>
         </label>
+        <p id="profileAdapterHint" class="muted profile-adapter-hint" hidden></p>
         <label>超时 Timeout (s)
           <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
         </label>
@@ -75,6 +78,9 @@
           <button id="btnSkipPrepare" class="btn ghost compact" type="button" title="标记准备步完成并进入测试">跳过准备</button>
           <button id="btnRunAll" class="btn primary" type="button">
             <img class="icon" src="/static/icons/run.png" alt="" /> 全部单测
+          </button>
+          <button id="btnCancelRunAll" class="btn danger compact" type="button" hidden title="协作取消：当前步骤结束后停止">
+            <img class="icon" src="/static/icons/cancel.png" alt="" /> 取消
           </button>
         </div>
         <div id="taskProgress" class="task-progress" hidden>

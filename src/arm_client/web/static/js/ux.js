@@ -362,11 +362,22 @@
     });
   }
 
-  function setTaskProgress(on, label) {
+  function setTaskProgress(on, label, ratio) {
     const el = $("taskProgress");
     const lab = $("taskProgressLabel");
+    const bar = $("taskProgressBar");
     if (lab && label) lab.textContent = label;
     if (el) el.hidden = !on;
+    if (bar) {
+      const pct =
+        ratio == null || !isFinite(ratio)
+          ? on
+            ? 35
+            : 0
+          : Math.max(0, Math.min(100, Math.round(Number(ratio) * 100)));
+      bar.style.width = pct + "%";
+      bar.style.transition = "width 0.25s ease";
+    }
   }
 
   function syncTargetDocsLinks(baseUrl) {

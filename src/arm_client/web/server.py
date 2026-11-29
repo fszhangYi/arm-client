@@ -74,6 +74,15 @@ _last_report: dict[str, Any] | None = None
 _workspaces: dict[str, dict[str, Any]] = {}
 _last_case: dict[str, Any] | None = None
 _docs_cache: dict[str, dict[str, Any]] = {}
+_validate_cancel = threading.Event()
+_validate_progress: dict[str, Any] = {
+    "running": False,
+    "current": 0,
+    "total": 0,
+    "op": "",
+    "title": "",
+    "cancelled": False,
+}
 
 
 def _ws_key(base_url: str, profile_id: str) -> str:
@@ -450,9 +459,30 @@ def create_app(
 
     @app.post("/api/validate")
     def validate(body: ValidateBody) -> dict[str, Any]:
-        global _last_report
+        global _last_report, _validate_progress
         if not _run_lock.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="validation already running")
+        _validate_cancel.clear()
+        _validate_progress = {
+            "running": True,
+            "current": 0,
+            "total": 0,
+            "op": "",
+            "title": "",
+            "cancelled": False,
+        }
+
+        def _on_progress(cur: int, total: int, step: Any) -> None:
+            global _validate_progress
+            _validate_progress = {
+                "running": True,
+                "current": int(cur),
+                "total": int(total),
+                "op": getattr(step, "openapi_op", "") or "",
+                "title": getattr(step, "title", "") or "",
+                "cancelled": False,
+            }
+
         try:
             ctx = _get_ctx(body.base_url, body.profile_id, reset=True)
             with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
@@ -461,7 +491,10 @@ def create_app(
                     profile_id=body.profile_id,
                     include_shutdown=body.include_shutdown,
                     include_compare=body.include_compare,
+                    should_cancel=_validate_cancel.is_set,
+                    on_progress=_on_progress,
                 )
+            cancelled = bool((payload.get("context") or {}).get("cancelled"))
             ctx.update(
                 {
                     "plan_ok": bool((payload.get("context") or {}).get("plan_ok")),
@@ -472,11 +505,29 @@ def create_app(
                 }
             )
             _last_report = payload
-            return {"ok": bool(payload.get("ok")), "report": payload}
+            return {
+                "ok": bool(payload.get("ok")) and not cancelled,
+                "cancelled": cancelled,
+                "report": payload,
+            }
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
+            _validate_progress = {
+                **_validate_progress,
+                "running": False,
+                "cancelled": _validate_cancel.is_set(),
+            }
             _run_lock.release()
+
+    @app.post("/api/validate/cancel")
+    def validate_cancel() -> dict[str, Any]:
+        _validate_cancel.set()
+        return {"ok": True, "cancelling": True}
+
+    @app.get("/api/validate/progress")
+    def validate_progress() -> dict[str, Any]:
+        return {"ok": True, **_validate_progress}
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:

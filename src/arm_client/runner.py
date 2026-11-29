@@ -88,10 +88,13 @@ def run_suite(
     include_shutdown: bool = False,
     include_compare: bool = True,
     steps: list[Step] | None = None,
+    should_cancel: Any | None = None,
+    on_progress: Any | None = None,
 ) -> RunReport:
     started = time.time()
     catalog: Catalog | None = None
     catalog_err: str | None = None
+    cancelled = False
     try:
         catalog = fetch_catalog(http)
     except Exception as exc:
@@ -105,12 +108,32 @@ def run_suite(
     ctx: dict[str, Any] = {"profile_id": profile_id}
     results: list[StepResult] = []
     hit_ops: set[str] = set()
+    total_steps = len(suite)
 
     # Always count openapi fetch if we got it
     if catalog is not None:
         hit_ops.add("GET /openapi.json")
 
-    for step in suite:
+    for index, step in enumerate(suite):
+        if should_cancel is not None and should_cancel():
+            cancelled = True
+            results.append(
+                StepResult(
+                    id="suite.cancelled",
+                    title="用户取消全部单测",
+                    group="system",
+                    openapi_op="",
+                    status="skipped",
+                    optional=True,
+                    skip_reason="cancelled",
+                )
+            )
+            break
+        if on_progress is not None:
+            try:
+                on_progress(index + 1, total_steps, step)
+            except Exception:
+                pass
         if step.skip_if is not None:
             reason = step.skip_if(ctx)
             if reason:
@@ -195,6 +218,7 @@ def run_suite(
         "session_id": ctx.get("session_id"),
         "plan_ok": bool(ctx.get("plan_ok")),
         "profile_id": profile_id,
+        "cancelled": cancelled,
     }
     return RunReport(
         target=http.base_url,

@@ -480,6 +480,7 @@ def fetch_live_options(http: ArmHttp) -> dict[str, Any]:
         "algorithms": [],
         "adapters": [],
         "profiles": [],
+        "profile_meta": [],
         "dof": None,
         "job_id": None,
         "field_choices": {k: list(v) for k, v in STATIC_CHOICES.items()},
@@ -529,11 +530,34 @@ def fetch_live_options(http: ArmHttp) -> dict[str, Any]:
     r = http.call("GET", "/api/runtime/profiles")
     if r.ok and isinstance(r.response_json, dict):
         raw = r.response_json.get("profiles") or []
-        ids = []
+        ids: list[str] = []
+        meta: list[dict[str, Any]] = []
         for item in raw if isinstance(raw, list) else []:
-            if isinstance(item, dict) and item.get("id"):
-                ids.append(str(item["id"]))
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            pid = str(item["id"])
+            ids.append(pid)
+            adapter = item.get("adapter") if isinstance(item.get("adapter"), dict) else None
+            meta.append(
+                {
+                    "id": pid,
+                    "label": str(item.get("label") or pid),
+                    "builtin": bool(item.get("builtin")),
+                    "adapter_id": (
+                        str(adapter.get("adapter_id"))
+                        if adapter and adapter.get("adapter_id")
+                        else None
+                    ),
+                    "robot_ip": (
+                        str(adapter.get("robot_ip"))
+                        if adapter and adapter.get("robot_ip")
+                        else None
+                    ),
+                    "primary_port": adapter.get("primary_port") if adapter else None,
+                }
+            )
         out["profiles"] = ids
+        out["profile_meta"] = meta
         if ids:
             # keep under profile_id — not generic "id" (collides with obstacles)
             out["field_choices"]["profile_id"] = ids
