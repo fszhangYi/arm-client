@@ -1,0 +1,49 @@
+# Temporary Elite EC616 case pack — all mesh/URDF paths explicit (no server hardcode).
+# Load: POST /api/runtime/load-case { "path": "<this dir>" }
+# Server serves URDF/STL via GET /api/runtime/assets/{root_id}/...
+name: elite_ec616
+source: dh
+dh_convention: standard
+dof: 6
+joint_names: [Joint1, Joint2, Joint3, Joint4, Joint5, Joint6]
+q_min: [-6.28318530718, -6.28318530718, -2.722713633111, -6.28318530718, -6.28318530718, -6.28318530718]
+q_max: [6.28318530718, 6.28318530718, 2.722713633111, 6.28318530718, 6.28318530718, 6.28318530718]
+dh:
+  - { alpha: -1.5707963267948966, a: 0.0, d: 0.182, theta_offset: 0.0 }
+  - { alpha: 0.0, a: 0.478359, d: 0.0, theta_offset: 0.0 }
+  - { alpha: 0.0, a: 0.361183, d: 0.0, theta_offset: 0.0 }
+  - { alpha: -1.5707963267948966, a: 0.0, d: 0.174159, theta_offset: 0.0 }
+  - { alpha: -1.5707963267948966, a: 0.0, d: 0.116439, theta_offset: 0.0 }
+  - { alpha: 0.0, a: 0.0, d: 0.109807, theta_offset: 0.0 }
+link_radius_approx: 0.05
+mesh_unit: m
+# Absolute URDF (case-local junction under models/ec616 also OK)
+urdf_path: "c:/Users/user/Desktop/arm-client/config/cases/elite_ec616/models/ec616/ec616.urdf"
+urdf_link_names: [base_link, Link1, Link2, Link3, Link4, Link5, Link6]
+auto_load_collision_mesh: true
+fk_check_tolerance_m: 0.005
+# GUI: absolute path → server registers session asset URL (not /models/ec616)
+viz:
+  joint_names: [Joint1, Joint2, Joint3, Joint4, Joint5, Joint6]
+  joint_offset_rad: [0.0, -1.5707963267948966, 0.0, -1.5707963267948966, 3.141592653589793, 0.0]
+  joint_signs: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  mirror_y: true
+notes: |
+  Temporary client case. machine_deg FK (theta_offset=0).
+  Tool/URDF must be supplied here or via PUT /api/model/tool mesh_paths.
+start_q: [3.11804816198, -2.044827751637, 2.061949431599, -1.47262155637, 1.569749129244, -0.047088983219]
+goal_q: [3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541, 1.453126228625, -0.209177710852]
+teach_pose1_xyz_m: [-0.249834, -0.168208, 0.478953]
+tool:
+  enabled: true
+  name: dahuan_ag95
+  type: aabb
+  use_mesh: true
+  pose:
+    xyz: [0.0, 0.0, 0.09]
+    rpy: [0.0, 0.0, 0.0]
+  radius: 0.12
+  size: [0.10, 0.10, 0.18]
+  mesh_unit: m
+  mesh_paths:
+    - "c:/Users/user/Desktop/arm-client/config/cases/elite_ec616/models/ec616/meshes/AG95.STL"

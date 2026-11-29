@@ -1,0 +1,162 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/runtime/profiles",
+    "status": 200,
+    "body": {
+      "id": "tmp_ec616_client",
+      "label": "tmp EC616 (client repro)",
+      "description": "temporary — delete after repro",
+      "from_path": "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\elite_ec616\\robot.yaml",
+      "scene": {
+        "frame": "world",
+        "collision_mode": "mesh",
+        "check_self_collision": false,
+        "obstacles": []
+      },
+      "plan_defaults": {
+        "space": "joint",
+        "seed": 7,
+        "max_iterations": 10000,
+        "goal_tolerance": 0.12,
+        "step_size": 0.18,
+        "collision_resolution": 0.08,
+        "timeout_s": 60,
+        "return_tree": false,
+        "tree_max_nodes": 2000,
+        "strict_params": false,
+        "default_algorithm": "bi_rrt",
+        "extra": {
+          "goal_bias": 0.25
+        }
+      },
+      "start_q": [
+        3.11804816198,
+        -2.044827751637,
+        2.061949431599,
+        -1.47262155637,
+        1.569749129244,
+        -0.047088983219
+      ],
+      "goal_q": [
+        3.178000221786,
+        -2.180509647687,
+        1.852195762094,
+        -1.517022732541,
+        1.453126228625,
+        -0.209177710852
+      ],
+      "activate": true,
+      "overwrite": true
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/model/tool",
+    "status": 200,
+    "body": {
+      "enabled": true,
+      "name": "dahuan_ag95",
+      "type": "aabb",
+      "use_mesh": true,
+      "pose": {
+        "xyz": [
+          0.0,
+          0.0,
+          0.09
+        ],
+        "rpy": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "radius": 0.12,
+      "size": [
+        0.1,
+        0.1,
+        0.18
+      ],
+      "mesh_unit": "m",
+      "mesh_paths": [
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\elite_ec616\\models\\ec616\\meshes\\AG95.STL"
+      ]
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/scene?persist=false",
+    "status": 200,
+    "body": {
+      "frame": "world",
+      "collision_mode": "mesh",
+      "check_self_collision": false,
+      "obstacles": []
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/model/fk",
+    "status": 200,
+    "body": {
+      "q": [
+        3.11804816198,
+        -2.044827751637,
+        2.061949431599,
+        -1.47262155637,
+        1.569749129244,
+        -0.047088983219
+      ]
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/run",
+    "status": 200,
+    "body": {
+      "start": [
+        3.11804816198,
+        -2.044827751637,
+        2.061949431599,
+        -1.47262155637,
+        1.569749129244,
+        -0.047088983219
+      ],
+      "goal": [
+        3.178000221786,
+        -2.180509647687,
+        1.852195762094,
+        -1.517022732541,
+        1.453126228625,
+        -0.209177710852
+      ],
+      "params": {
+        "algorithm": "bi_rrt",
+        "seed": 7,
+        "timeout_s": 60,
+        "max_iterations": 10000,
+        "goal_tolerance": 0.12,
+        "step_size": 0.18,
+        "collision_resolution": 0.08
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/plan/last",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "path": "/api/plan/last/trajectory?include_samples=false",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/runtime/profiles/tmp_ec616_client",
+    "status": 200,
+    "body": null
+  }
+]

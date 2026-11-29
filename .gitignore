@@ -1,11 +1,3 @@
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-*.egg-info/
-.pytest_cache/
-.mypy_cache/
-report*.json
-_audit_*
-dist/
-build/
+﻿config/cases/**/models/
+tools/_probe_*.py
+tools/_run_*.py
