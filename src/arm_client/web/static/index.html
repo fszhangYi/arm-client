@@ -45,7 +45,7 @@
         <li class="workflow-step" data-step="report"><span class="wf-num">5</span><span class="wf-label">报告</span></li>
       </ol>
       <div class="workflow-right">
-        <p id="workflowHint" class="workflow-hint muted">确认 Planner 地址 → 加载清单 → 用「功能组合」做 EC616 验收（也可单接口调试）。</p>
+        <p id="workflowHint" class="workflow-hint muted">确认 Planner 地址 → 加载清单 → 功能组合优先（含 R5/R9 对比）；单接口用于排障。</p>
       </div>
     </nav>
 
@@ -243,7 +243,7 @@
           <div id="vizPane" class="result-pane">
             <div class="empty-state">
               <div class="empty-title">尚无 API 结果</div>
-              <p class="empty-desc">上方为三维画布；此处显示单测 / 功能组合的结构化结果。</p>
+              <p class="empty-desc">选「功能组合」里的 EC616 R5/R9 一键对比或 R1 闭环，逐步/一键执行后结果会出现在这里。</p>
             </div>
           </div>
           <pre id="rawPane" class="detail result-pane hidden">尚无结果。</pre>
@@ -334,12 +334,12 @@
             <li>连接：确认 Planner Base URL（:7050）与构型 elite_ec616</li>
             <li>清单：点「加载清单」</li>
             <li>准备：可选「准备工作区」或跳过</li>
-            <li>测试：功能组合（R1→R3→R4）逐步/一键；需要时再切单接口</li>
+            <li>测试：功能组合（R1→R5/R9 对比）逐步/一键；需要时再切单接口</li>
             <li>报告：画布 + 结果可视化 / 原始 JSON</li>
           </ol>
         </div>
       </div>
-      <p class="muted help-note">主路径是「功能组合」R1/R3/R4/R5；「单接口」用于排障。案例包见 <code>config/cases/README.md</code>。</p>
+      <p class="muted help-note">主路径是「功能组合」；R5/R9 对比与 Planner 顶栏「路径对比」同源。案例包见 <code>docs/cases.md</code> 或 <code>config/cases/README.md</code>。</p>
       <div class="modal-actions">
         <button type="button" class="btn" id="btnHelpDemo">跑一遍演示</button>
         <span class="modal-spacer"></span>

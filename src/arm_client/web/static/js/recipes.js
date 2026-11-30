@@ -10,6 +10,9 @@
     3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541,
     1.453126228625, -0.209177710852,
   ];
+  // Dual-wall R5/R9 compare demo (keep in sync with arm config/examples/ec616).
+  var EC616_R5_DEMO_START = [2.28624, -2.12658, 1.66393, -1.65629, 1.30951, -0.11071];
+  var EC616_R5_DEMO_GOAL = [4.06453, -1.68556, 1.8265, -1.86809, 1.15855, -0.00759];
 
   function clone(v) {
     return JSON.parse(JSON.stringify(v));
@@ -726,6 +729,69 @@
         },
       ],
     },
+    {
+      id: "ec616_r5_r9_compare",
+      title: "EC616 R5/R9 一键对比",
+      summary:
+        "reload 双墙场景 → optimize-compare：同种子基线/仅R5/R5+R9，看路点·长度·折角差异（与 Planner 顶栏「路径对比」同源）。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [{ key: "id", label: "profile id", type: "string" }],
+        },
+        {
+          id: "scene",
+          title: "② 恢复双墙演示场景",
+          op: "POST /api/scene/reload-builtin?persist=true",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "compare",
+          title: "③ optimize-compare",
+          op: "POST /api/plan/optimize-compare",
+          hint: "seed=7；activate 可选 baseline|r5|r5_r9",
+          kind: "openapi",
+          defaults: {
+            start: clone(EC616_R5_DEMO_START),
+            goal: clone(EC616_R5_DEMO_GOAL),
+            seed: 7,
+            algorithm: "bi_rrt",
+            max_iterations: 15000,
+            timeout_s: 60,
+            activate: "r5_r9",
+          },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "seed", label: "seed", type: "number" },
+            {
+              key: "activate",
+              label: "activate",
+              type: "select",
+              options: ["baseline", "r5", "r5_r9"],
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.compare = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "summary",
+          title: "④ 读取对比摘要",
+          op: "GET /api/plan/last/optimize-compare",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -734,6 +800,7 @@
       if (/_r1_/.test(r.id)) badge = "R1";
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
+      else if (/_r5_r9_/.test(r.id)) badge = "R5+R9";
       else if (/_r5_/.test(r.id)) badge = "R5";
       return {
         id: r.id,
