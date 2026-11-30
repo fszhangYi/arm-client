@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · API 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261130r5" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261130r6" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -72,7 +72,12 @@
         <div class="row">
           <button id="btnRobotConnect" class="btn primary" type="button" title="连接并监视关节角">连接</button>
           <button id="btnRobotDisconnect" class="btn ghost compact" type="button" hidden>断开</button>
+          <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
+          <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
+        </div>
+        <div class="row" style="margin-top:6px">
           <span id="robotLinkPill" class="pill warn">未连接</span>
+          <span id="robotPhasePill" class="pill">phase IDLE</span>
         </div>
         <label>超时 Timeout (s)
           <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
@@ -310,10 +315,10 @@
     </div>
   </div>
 
-  <script src="/static/js/viz3d.js?v=20261130r5"></script>
-  <script src="/static/js/form_sync.js?v=20261130r5"></script>
-  <script src="/static/js/ux.js?v=20261130r5"></script>
-  <script src="/static/js/recipes.js?v=20261130r5"></script>
-  <script src="/static/js/app.js?v=20261130r5"></script>
+  <script src="/static/js/viz3d.js?v=20261130r6"></script>
+  <script src="/static/js/form_sync.js?v=20261130r6"></script>
+  <script src="/static/js/ux.js?v=20261130r6"></script>
+  <script src="/static/js/recipes.js?v=20261130r6"></script>
+  <script src="/static/js/app.js?v=20261130r6"></script>
 </body>
 </html>

@@ -102,6 +102,8 @@
       "robotIp",
       "btnRobotConnect",
       "btnRobotDisconnect",
+      "btnRobotEstop",
+      "btnRobotEstopClear",
     ].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = on;
@@ -942,6 +944,10 @@
     if (ex.n_commands != null) chips.push(chip(`cmds:${ex.n_commands}`));
     if (Array.isArray(ex.faults) && ex.faults.length)
       chips.push(chip(`faults:${ex.faults.length}`, "fail"));
+    if (payload.safety && payload.safety.phase)
+      chips.push(chip(`phase=${payload.safety.phase}`, ok ? "ok" : "fail"));
+    if (payload.safety && payload.safety.last_fault)
+      chips.push(chip(`fault=${payload.safety.last_fault}`, "fail"));
     html += `<div class="viz-chips">${chips.join("")}</div>`;
 
     html += `<div class="r1-metrics">`;
@@ -2004,6 +2010,34 @@
     el.textContent = text;
   }
 
+  function setRobotPhasePill(phase, fault) {
+    const el = $("robotPhasePill");
+    if (!el) return;
+    const p = phase || "IDLE";
+    const bad = p === "FAULT" || !!fault;
+    el.className = "pill " + (bad ? "fail" : p === "STREAMING" || p === "ARMED" ? "ok" : "");
+    el.textContent = fault ? "phase " + p + " · " + fault : "phase " + p;
+  }
+
+  async function refreshRobotStatus() {
+    try {
+      const st = await (await fetch("/api/robot/status")).json();
+      setRobotPhasePill(
+        st.phase || (st.safety && st.safety.phase),
+        st.safety && st.safety.last_fault
+      );
+      if (st.soft_estop) {
+        setRobotLinkPill("fail", "急停锁存");
+        if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = false;
+      } else if (!st.connected && $("btnRobotEstopClear")) {
+        $("btnRobotEstopClear").hidden = true;
+      }
+      return st;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function formatJoints(q) {
     if (!Array.isArray(q) || !q.length) return "—";
     return q
@@ -2146,6 +2180,7 @@
       if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = false;
       if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "已连接";
       setRobotLinkPill("ok", "已连接");
+      setRobotPhasePill(data.phase || "OPEN", null);
       setHealth("ok", "机械臂已连接");
       toast("已连接 " + ip, "ok");
       await refreshCanvas({ fitCamera: true, keepCamera: false });
@@ -2157,6 +2192,7 @@
       robotConnected = false;
       stopJointPoll();
       setRobotLinkPill("fail", "连接失败");
+      refreshRobotStatus();
       toast(String(err.message || err), "err");
       setHealth("fail", "连接失败");
     } finally {
@@ -2187,6 +2223,37 @@
     });
   $("btnRobotDisconnect") &&
     $("btnRobotDisconnect").addEventListener("click", disconnectRobot);
+  $("btnRobotEstop") &&
+    $("btnRobotEstop").addEventListener("click", async function () {
+      try {
+        const r = await fetch("/api/robot/estop", { method: "POST" });
+        const data = await r.json();
+        if (!r.ok) throw new Error(JSON.stringify(data.detail || data));
+        robotConnected = false;
+        stopJointPoll();
+        if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = true;
+        if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "连接";
+        if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = false;
+        setRobotLinkPill("fail", "急停锁存");
+        setRobotPhasePill("FAULT", "ESTOP");
+        setHealth("fail", "软件急停");
+        toast("已触发软件急停", "err");
+      } catch (err) {
+        toast(String(err.message || err), "err");
+      }
+    });
+  $("btnRobotEstopClear") &&
+    $("btnRobotEstopClear").addEventListener("click", async function () {
+      try {
+        await fetch("/api/robot/estop/clear", { method: "POST" });
+        if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = true;
+        setRobotLinkPill("warn", "未连接");
+        setRobotPhasePill("STOPPED", null);
+        toast("已清除急停锁存，可重新连接", "ok");
+      } catch (err) {
+        toast(String(err.message || err), "err");
+      }
+    });
   $("btnCancelRunAll") &&
     $("btnCancelRunAll").addEventListener("click", cancelRunAll);
   $("btnTest").addEventListener("click", runSelected);
@@ -2260,6 +2327,7 @@
 
   initRecipeSelect();
   initCanvas();
+  refreshRobotStatus();
 
   loadDefaults()
     .then(loadCases)

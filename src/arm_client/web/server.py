@@ -86,6 +86,7 @@ class Ec616PullBody(BaseModel):
     e_max_deg: float = Field(3.0, gt=0)
     lag_max_s: float = Field(0.2, ge=0)
     fault_debounce: int = Field(3, ge=1)
+    monitor_stale_s: float = Field(0.5, gt=0.05, le=5.0)
 
 
 class RobotConnectBody(BaseModel):
@@ -644,10 +645,21 @@ def create_app(
                 if not commands:
                     raise HTTPException(status_code=400, detail="no EC commands to run")
                 try:
+                    from arm_client.robot_monitor import get_robot_monitor
+
+                    mon = get_robot_monitor()
+
+                    def _estop_check() -> bool:
+                        return bool(mon.estop_latched())
+
                     result = run_ec616_pull_commands(
                         commands,
                         dry_run=body.dry_run,
                         robot_ip=(body.robot_ip or None),
+                        e_max_deg=body.e_max_deg,
+                        fault_debounce=body.fault_debounce,
+                        monitor_stale_s=body.monitor_stale_s,
+                        soft_estop_check=_estop_check,
                     )
                 except Ec616ExecutorError as exc:
                     raise HTTPException(
@@ -725,6 +737,19 @@ def create_app(
         from arm_client.robot_monitor import get_robot_monitor
 
         return get_robot_monitor().disconnect()
+
+    @app.post("/api/robot/estop")
+    def robot_estop() -> dict[str, Any]:
+        """R2 software estop: latch + disconnect monitor; interrupts pull-run via flag."""
+        from arm_client.robot_monitor import get_robot_monitor
+
+        return get_robot_monitor().soft_estop("ui/api software estop")
+
+    @app.post("/api/robot/estop/clear")
+    def robot_estop_clear() -> dict[str, Any]:
+        from arm_client.robot_monitor import get_robot_monitor
+
+        return get_robot_monitor().clear_estop()
 
     @app.get("/api/robot/status")
     def robot_status() -> dict[str, Any]:

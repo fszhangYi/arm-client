@@ -22,7 +22,7 @@
       id: "ec616_r1_pull",
       title: "EC616 拉模式闭环 (R1)",
       summary:
-        "加载 elite_ec616 → 规划 → 导出 ec616_tt 契约 → 本机 TT 执行（默认 dry_run）→ analyze 评分。可逐步点，也可一键跑完。",
+        "加载 elite_ec616 → 规划 → 导出 ec616_tt → 本机 TT 执行（默认 dry_run，含 R2 安全门闩）→ analyze。可逐步/一键；连接旁可软件急停。",
       profileHint: "elite_ec616",
       steps: [
         {
