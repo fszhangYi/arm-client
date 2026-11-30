@@ -549,11 +549,15 @@ def fetch_live_options(http: ArmHttp) -> dict[str, Any]:
                         else None
                     ),
                     "robot_ip": (
-                        str(adapter.get("robot_ip"))
+                        str(adapter.get("robot_ip")).strip()
                         if adapter and adapter.get("robot_ip")
                         else None
                     ),
-                    "primary_port": adapter.get("primary_port") if adapter else None,
+                    "primary_port": (
+                        (adapter.get("primary_port") or adapter.get("robot_tcp_port"))
+                        if adapter
+                        else None
+                    ),
                 }
             )
         out["profiles"] = ids

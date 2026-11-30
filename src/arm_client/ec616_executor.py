@@ -48,7 +48,7 @@ class Ec616TtExecutor:
     def __init__(
         self,
         *,
-        robot_ip: str = "10.111.34.200",
+        robot_ip: str = "",
         robot_tcp_port: int = 54321,
         monitor_port: int = 8056,
         tt_t: float = 0.008,
@@ -74,7 +74,10 @@ class Ec616TtExecutor:
         return self._armed
 
     def probe(self) -> dict[str, Any]:
-        tcp_ok = probe_tcp(self.robot_ip, self.robot_tcp_port)
+        tcp_ok = (
+            bool(self.robot_ip)
+            and probe_tcp(self.robot_ip, self.robot_tcp_port)
+        )
         sdk = False
         sdk_err = None
         try:
@@ -255,8 +258,8 @@ def run_ec616_pull_commands(
     max_delta_deg: Optional[float] = None,
 ) -> dict[str, Any]:
     """Execute exported EC dialect commands; return measured frames for analyze."""
-    # Pull defaults from preamble when present.
-    ip = robot_ip or "10.111.34.200"
+    # Defaults from preamble; explicit robot_ip kwarg always wins (never a lab IP).
+    ip = ""
     tcp = 54321 if robot_tcp_port is None else int(robot_tcp_port)
     mon = 8056 if monitor_port is None else int(monitor_port)
     period = 0.008 if tt_t is None else float(tt_t)
@@ -266,7 +269,7 @@ def run_ec616_pull_commands(
         op = str(c.get("op") or "")
         if op == "connect_ec":
             if c.get("robot_ip"):
-                ip = str(c["robot_ip"])
+                ip = str(c["robot_ip"]).strip()
             if c.get("robot_tcp_port") is not None:
                 tcp = int(c["robot_tcp_port"])
             if c.get("monitor_port") is not None:
@@ -280,6 +283,13 @@ def run_ec616_pull_commands(
             max_d = float(c["max_delta_deg"])
             if c.get("tt_t") is not None:
                 period = float(c["tt_t"])
+    if robot_ip is not None and str(robot_ip).strip():
+        ip = str(robot_ip).strip()
+    if not dry_run and not ip:
+        raise Ec616ExecutorError(
+            "config",
+            "真机执行需要 robot_ip（功能组合填写，或 export connect_ec 写入）",
+        )
 
     ex = Ec616TtExecutor(
         robot_ip=ip,

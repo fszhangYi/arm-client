@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import threading
 from typing import Any
+from urllib.request import Request, urlopen
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -79,9 +80,58 @@ class Ec616PullBody(BaseModel):
         None, description="省略则先向目标 POST /api/execution/export（需已有轨迹）"
     )
     adapter_id: str = Field(default="ec616_tt")
+    robot_ip: str | None = Field(
+        None, description="控箱 IP；真机必填。不写死实验室地址"
+    )
     e_max_deg: float = Field(3.0, gt=0)
     lag_max_s: float = Field(0.2, ge=0)
     fault_debounce: int = Field(3, ge=1)
+
+
+class RobotConnectBody(BaseModel):
+    robot_ip: str = Field(..., min_length=1, description="控箱 IP")
+    dialect: str = Field(default="ec616")
+    robot_tcp_port: int = Field(default=54321, ge=1, le=65535)
+    monitor_port: int = Field(default=8056, ge=1, le=65535)
+
+
+class VizPreviewBody(TargetBody):
+    q: list[float] | None = Field(None, description="关节角 rad；缺省用构型 start_q")
+    load_profile: bool = Field(True, description="预览前确保已 load-profile")
+
+
+_proxy_target_base = "http://127.0.0.1:7050"
+
+
+def _rewrite_viz_assets(payload: dict[str, Any]) -> dict[str, Any]:
+    """Point planner-relative URDF/mesh URLs at same-origin /target-models proxy."""
+
+    def fix(url: Any) -> Any:
+        if not isinstance(url, str) or not url:
+            return url
+        if url.startswith("/models/"):
+            return "/target-models/" + url[len("/models/") :]
+        if url.startswith("models/"):
+            return "/target-models/" + url[len("models/") :]
+        return url
+
+    out = dict(payload)
+    if "urdf" in out:
+        out["urdf"] = fix(out.get("urdf"))
+    tool = out.get("tool")
+    if isinstance(tool, dict):
+        t2 = dict(tool)
+        urls = t2.get("urls") or t2.get("mesh_urls")
+        if isinstance(urls, list):
+            t2["urls"] = [fix(u) for u in urls]
+        out["tool"] = t2
+    summary = out.get("mesh_summary")
+    if isinstance(summary, dict):
+        s2 = dict(summary)
+        if isinstance(s2.get("urls"), list):
+            s2["urls"] = [fix(u) for u in s2["urls"]]
+        out["mesh_summary"] = s2
+    return out
 
 
 _run_lock = threading.Lock()
@@ -243,12 +293,36 @@ def create_app(
         version=__version__,
         description="Per-API unit test console for arm-planner (:7051).",
     )
+    global _proxy_target_base
     static = static_dir()
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
+    _proxy_target_base = (
+        default_base_url or target_cfg.get("base_url") or "http://127.0.0.1:7050"
+    ).rstrip("/")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> HTMLResponse:
         return HTMLResponse((static / "index.html").read_text(encoding="utf-8"))
+
+    @app.post("/api/proxy-target")
+    def set_proxy_target(body: TargetBody) -> dict[str, Any]:
+        global _proxy_target_base
+        _proxy_target_base = body.base_url.rstrip("/")
+        return {"ok": True, "base_url": _proxy_target_base}
+
+    @app.get("/target-models/{path:path}", include_in_schema=False)
+    def proxy_target_models(path: str) -> Response:
+        """Same-origin proxy so Three.js can load Planner /models without CORS."""
+        base = _proxy_target_base.rstrip("/")
+        url = f"{base}/models/{path}"
+        try:
+            req = Request(url, headers={"User-Agent": "arm-client-proxy"})
+            with urlopen(req, timeout=30) as resp:  # noqa: S310
+                data = resp.read()
+                ctype = resp.headers.get("Content-Type") or "application/octet-stream"
+                return Response(content=data, media_type=ctype)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"proxy {url}: {exc}") from exc
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -570,7 +644,11 @@ def create_app(
                 if not commands:
                     raise HTTPException(status_code=400, detail="no EC commands to run")
                 try:
-                    result = run_ec616_pull_commands(commands, dry_run=body.dry_run)
+                    result = run_ec616_pull_commands(
+                        commands,
+                        dry_run=body.dry_run,
+                        robot_ip=(body.robot_ip or None),
+                    )
                 except Ec616ExecutorError as exc:
                     raise HTTPException(
                         status_code=400,
@@ -621,6 +699,117 @@ def create_app(
                     else {"n_commands": len(commands)},
                     "report": report,
                 }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/robot/connect")
+    def robot_connect(body: RobotConnectBody) -> dict[str, Any]:
+        from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+        try:
+            return get_robot_monitor().connect(
+                robot_ip=body.robot_ip,
+                dialect=body.dialect,
+                robot_tcp_port=body.robot_tcp_port,
+                monitor_port=body.monitor_port,
+            )
+        except RobotMonitorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+    @app.post("/api/robot/disconnect")
+    def robot_disconnect() -> dict[str, Any]:
+        from arm_client.robot_monitor import get_robot_monitor
+
+        return get_robot_monitor().disconnect()
+
+    @app.get("/api/robot/status")
+    def robot_status() -> dict[str, Any]:
+        from arm_client.robot_monitor import get_robot_monitor
+
+        return get_robot_monitor().status()
+
+    @app.get("/api/robot/joints")
+    def robot_joints() -> dict[str, Any]:
+        from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+        try:
+            return get_robot_monitor().joints()
+        except RobotMonitorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+    @app.post("/api/viz/preview")
+    def viz_preview(body: VizPreviewBody) -> dict[str, Any]:
+        """Load profile if needed, preview_fk on planner, rewrite asset URLs for canvas."""
+        global _proxy_target_base
+        _proxy_target_base = body.base_url.rstrip("/")
+        q = list(body.q) if body.q is not None else None
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                if body.load_profile:
+                    lp = http.call(
+                        "POST",
+                        "/api/runtime/load-profile",
+                        json_body={"id": body.profile_id},
+                    )
+                    if not lp.ok:
+                        raise HTTPException(
+                            status_code=502,
+                            detail=lp.response_json or lp.error or "load-profile failed",
+                        )
+                    if q is None:
+                        meta = (
+                            (lp.response_json or {}).get("profile")
+                            if isinstance(lp.response_json, dict)
+                            else {}
+                        ) or {}
+                        sq = meta.get("start_q")
+                        if isinstance(sq, list) and sq:
+                            q = [float(x) for x in sq]
+                if q is None:
+                    q = [0.0] * 6
+                prev = http.call(
+                    "POST", "/api/model/preview_fk", json_body={"q": q}
+                )
+                if not prev.ok:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=prev.response_json or prev.error or "preview_fk failed",
+                    )
+                data = prev.response_json if isinstance(prev.response_json, dict) else {}
+                out = _rewrite_viz_assets(dict(data))
+                out["ok"] = True
+                out["q"] = q
+                out["profile_id"] = body.profile_id
+                return out
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/viz/workspace")
+    def viz_workspace(body: TargetBody) -> dict[str, Any]:
+        """Fetch planner last plan workspace_viz (path+traj frames) for Client canvas."""
+        global _proxy_target_base
+        _proxy_target_base = body.base_url.rstrip("/")
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                viz = http.call("GET", "/api/plan/last/workspace_viz")
+                if not viz.ok:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=viz.response_json or viz.error or "workspace_viz failed",
+                    )
+                data = viz.response_json if isinstance(viz.response_json, dict) else {}
+                out = _rewrite_viz_assets(dict(data))
+                out["ok"] = True
+                out["profile_id"] = body.profile_id
+                return out
         except HTTPException:
             raise
         except Exception as exc:

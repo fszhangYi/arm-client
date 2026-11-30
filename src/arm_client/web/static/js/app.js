@@ -12,6 +12,23 @@
   /** @type {any} */
   let liveOptions = {};
   let busy = false;
+  /** @type {string|null} */
+  let recipeId = null;
+  /** Shared state across recipe steps (export commands, q, etc.). */
+  let recipeCtx = {};
+  /** @type {Record<string, {status:string, detail?:string}>} */
+  let recipeStepStatus = {};
+  /** @type {Record<string, {title:string, ok:boolean, payload:any, call?:any}>} */
+  let recipeResults = {};
+  /** @type {string|null} */
+  let selectedRecipeStep = null;
+  let recipeRunning = false;
+  let robotConnected = false;
+  let jointPollTimer = null;
+  let vizReady = false;
+
+  const Recipes = window.ArmClientRecipes || null;
+  const ArmViz = window.ArmViz || null;
 
   const formSync = new window.ArmClientFormSync({
     formHost: $("formPane"),
@@ -71,13 +88,28 @@
 
   function setBusy(on) {
     busy = on;
-    ["btnLoad", "btnPrepare", "btnRunAll", "btnTest", "btnFillDefault", "btnFillSchema"].forEach(
-      (id) => {
-        const el = $(id);
-        if (el) el.disabled = on;
-      }
-    );
+    [
+      "btnLoad",
+      "btnPrepare",
+      "btnRunAll",
+      "btnTest",
+      "btnFillDefault",
+      "btnFillSchema",
+      "btnRecipeRunAll",
+      "btnRecipeReset",
+      "recipeSelect",
+      "recipeLive",
+      "robotIp",
+      "btnRobotConnect",
+      "btnRobotDisconnect",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = on;
+    });
     document.querySelectorAll(".case-row .btn.tiny").forEach((b) => {
+      b.disabled = on;
+    });
+    document.querySelectorAll(".recipe-step .btn").forEach((b) => {
       b.disabled = on;
     });
   }
@@ -447,13 +479,20 @@
       hint.textContent = "";
       return;
     }
-    const port =
-      meta.primary_port != null && meta.primary_port !== ""
-        ? ":" + meta.primary_port
-        : "";
-    const ip = meta.robot_ip ? meta.robot_ip + port : "（未写 IP）";
     hint.hidden = false;
-    hint.textContent = "已绑定 adapter：" + meta.adapter_id + " · " + ip;
+    if (meta.robot_ip) {
+      const port =
+        meta.primary_port != null && meta.primary_port !== ""
+          ? ":" + meta.primary_port
+          : "";
+      hint.textContent =
+        "执行方言：" + meta.adapter_id + " · 已配置 IP " + meta.robot_ip + port;
+    } else {
+      hint.textContent =
+        "执行方言：" +
+        meta.adapter_id +
+        " · 未绑定 IP（真机前在「功能组合」填写控箱地址）";
+    }
   }
 
   function syncProfileSelect(preferred) {
@@ -737,7 +776,249 @@
     return html;
   }
 
+  function isEc616PullPayload(payload) {
+    return !!(
+      payload &&
+      typeof payload === "object" &&
+      payload.execution &&
+      typeof payload.execution === "object" &&
+      (Array.isArray(payload.execution.measured) || payload.execution.stop_reason)
+    );
+  }
+
+  function trackingReportOf(payload) {
+    const outer = payload && payload.report;
+    if (!outer || typeof outer !== "object") return null;
+    if (outer.report && typeof outer.report === "object") return outer.report;
+    if (outer.peak_e_q_max_deg != null || Array.isArray(outer.samples)) return outer;
+    return outer;
+  }
+
+  function metricCard(label, value, hint, tone) {
+    return (
+      `<div class="r1-metric${tone ? " " + tone : ""}">` +
+      `<div class="r1-metric-k">${escapeHtml(label)}</div>` +
+      `<div class="r1-metric-v">${escapeHtml(String(value))}</div>` +
+      (hint ? `<div class="r1-metric-h">${escapeHtml(hint)}</div>` : "") +
+      `</div>`
+    );
+  }
+
+  function sparklineSvg(values, opts) {
+    opts = opts || {};
+    const w = opts.w || 360;
+    const h = opts.h || 72;
+    const thr = opts.threshold;
+    if (!values || !values.length) {
+      return `<div class="muted">无误差采样</div>`;
+    }
+    const nums = values.map(Number).filter(function (x) {
+      return isFinite(x);
+    });
+    if (!nums.length) return `<div class="muted">无误差采样</div>`;
+    const minV = 0;
+    const maxV = Math.max.apply(null, nums.concat(thr != null ? [Number(thr)] : []));
+    const span = Math.max(1e-6, maxV - minV);
+    const pad = 4;
+    const pts = nums
+      .map(function (v, i) {
+        const x = pad + (i / Math.max(1, nums.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - minV) / span) * (h - pad * 2);
+        return x.toFixed(1) + "," + y.toFixed(1);
+      })
+      .join(" ");
+    let thrLine = "";
+    if (thr != null && isFinite(Number(thr))) {
+      const y =
+        h - pad - ((Number(thr) - minV) / span) * (h - pad * 2);
+      thrLine =
+        `<line x1="${pad}" y1="${y.toFixed(1)}" x2="${(w - pad).toFixed(
+          1
+        )}" y2="${y.toFixed(1)}" class="r1-spark-thr" />` +
+        `<text x="${(w - pad).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(
+          1
+        )}" class="r1-spark-label" text-anchor="end">阈值 ${Number(thr).toFixed(
+          2
+        )}°</text>`;
+    }
+    return (
+      `<svg class="r1-spark" viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="跟踪误差曲线">` +
+      `<polyline class="r1-spark-line" points="${pts}" fill="none" />` +
+      thrLine +
+      `</svg>`
+    );
+  }
+
+  function commandOpBars(commands) {
+    if (!Array.isArray(commands) || !commands.length) return "";
+    const counts = {};
+    commands.forEach(function (c) {
+      const op = String((c && c.op) || "?");
+      counts[op] = (counts[op] || 0) + 1;
+    });
+    const entries = Object.keys(counts).map(function (k) {
+      return { op: k, n: counts[k] };
+    });
+    entries.sort(function (a, b) {
+      return b.n - a.n;
+    });
+    const maxN = Math.max.apply(
+      null,
+      entries.map(function (e) {
+        return e.n;
+      })
+    );
+    return (
+      `<div class="subhead">命令方言构成</div><div class="r1-op-bars">` +
+      entries
+        .map(function (e) {
+          const pct = Math.max(4, Math.round((100 * e.n) / maxN));
+          return (
+            `<div class="r1-op-row"><span class="r1-op-name">${escapeHtml(
+              e.op
+            )}</span>` +
+            `<span class="r1-op-track"><i style="width:${pct}%"></i></span>` +
+            `<span class="r1-op-n">${e.n}</span></div>`
+          );
+        })
+        .join("") +
+      `</div>`
+    );
+  }
+
+  function measuredPreviewRows(measured) {
+    if (!Array.isArray(measured) || !measured.length) return [];
+    const take = measured.slice(0, 10).concat(
+      measured.length > 14 ? measured.slice(-4) : []
+    );
+    return take.map(function (fr, idx) {
+      const q = fr.q_rad || fr.q || [];
+      const row = {
+        t: fr.t,
+        t_nom: fr.t_nom_followed,
+      };
+      for (let j = 0; j < Math.min(6, q.length); j++) {
+        row["q" + j + "_deg"] = Number((Number(q[j]) * 180) / Math.PI).toFixed(2);
+      }
+      row._i = idx;
+      return row;
+    });
+  }
+
+  function visualizeEc616Pull(payload, call) {
+    const ex = payload.execution || {};
+    const outer = payload.report || {};
+    const tr = trackingReportOf(payload) || {};
+    const thr = tr.thresholds || {};
+    const samples = Array.isArray(tr.samples) ? tr.samples : [];
+    const eSeries = samples.map(function (s) {
+      return Number(s.e_q_max_deg);
+    });
+    const stop = ex.stop_reason || tr.stop_reason || "—";
+    const ok = !!(payload.ok && (tr.ok != null ? tr.ok : ex.ok));
+    const dry = ex.dry_run !== false;
+    const peak = tr.peak_e_q_max_deg;
+    const lag = tr.max_lag_s;
+    const over = tr.over_tick_ratio;
+    const eMax = thr.e_max_deg != null ? thr.e_max_deg : 3;
+    const lagMax = thr.lag_max_s != null ? thr.lag_max_s : 0.2;
+
+    let html = "";
+    html += `<div class="r1-verdict ${ok ? "ok" : "fail"}">`;
+    html += `<div class="r1-verdict-title">${ok ? "R1 通过" : "R1 未通过"} · ${escapeHtml(
+      String(stop)
+    )}</div>`;
+    html += `<div class="r1-verdict-sub">${dry ? "dry_run（未连真机）" : "live"} · adapter ${escapeHtml(
+      String(outer.adapter_id || payload.export && payload.export.adapter_id || "ec616_tt")
+    )}${ex.config && ex.config.robot_ip ? " · IP " + escapeHtml(String(ex.config.robot_ip)) : ""}</div>`;
+    html += `</div>`;
+
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} pull-run`));
+    chips.push(chip(dry ? "dry_run" : "live", dry ? "" : "ok"));
+    chips.push(chip(`stop=${stop}`, ok ? "ok" : "fail"));
+    if (Array.isArray(ex.measured)) chips.push(chip(`measured:${ex.measured.length}`));
+    if (tr.n_nominal != null) chips.push(chip(`nominal:${tr.n_nominal}`));
+    if (ex.n_commands != null) chips.push(chip(`cmds:${ex.n_commands}`));
+    if (Array.isArray(ex.faults) && ex.faults.length)
+      chips.push(chip(`faults:${ex.faults.length}`, "fail"));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+
+    html += `<div class="r1-metrics">`;
+    html += metricCard(
+      "峰值跟踪误差",
+      peak != null ? Number(peak).toFixed(3) + "°" : "—",
+      "阈值 " + eMax + "°",
+      peak != null && Number(peak) > Number(eMax) ? "warn" : "ok"
+    );
+    html += metricCard(
+      "最大滞后",
+      lag != null ? Number(lag).toFixed(4) + " s" : "—",
+      "阈值 " + lagMax + " s",
+      lag != null && Number(lag) > Number(lagMax) ? "warn" : "ok"
+    );
+    html += metricCard(
+      "超差占比",
+      over != null ? (Number(over) * 100).toFixed(1) + "%" : "—",
+      "debounce=" + (thr.fault_debounce != null ? thr.fault_debounce : 3)
+    );
+    html += metricCard(
+      "时长 / 采样",
+      (tr.duration_s != null ? Number(tr.duration_s).toFixed(3) + "s" : "—") +
+        " · " +
+        (tr.n_measured != null ? tr.n_measured : ex.n_measured || 0) +
+        "/" +
+        (tr.n_nominal != null ? tr.n_nominal : "—"),
+      "measured / nominal"
+    );
+    html += `</div>`;
+
+    html += `<div class="subhead">跟踪误差 e_max(t)（°）</div>`;
+    html += `<div class="r1-spark-wrap">${sparklineSvg(eSeries, {
+      threshold: eMax,
+    })}</div>`;
+
+    if (samples.length) {
+      const flat = samples.map(function (s) {
+        return {
+          t: s.t,
+          e_max_deg: s.e_q_max_deg,
+          lag_s: s.lag_s,
+          behind_ok: s.behind_ok,
+          q_meas0: Array.isArray(s.q_meas_deg) ? s.q_meas_deg[0] : "",
+          q_cmd0: Array.isArray(s.q_cmd_deg) ? s.q_cmd_deg[0] : "",
+        };
+      });
+      html += tableFromArray(flat, "analyze.samples（误差抽样）");
+    }
+
+    const measRows = measuredPreviewRows(ex.measured || []);
+    if (measRows.length) {
+      html += tableFromArray(measRows, "execution.measured（节选，°）");
+    }
+
+    // command dialect from recipeCtx export if present on payload
+    if (payload._commands) html += commandOpBars(payload._commands);
+    else if (recipeCtx && Array.isArray(recipeCtx.commands))
+      html += commandOpBars(recipeCtx.commands);
+
+    if (Array.isArray(ex.faults) && ex.faults.length) {
+      html += `<div class="subhead">故障</div><div class="r1-faults">${ex.faults
+        .map(function (f) {
+          return `<code>${escapeHtml(String(f))}</code>`;
+        })
+        .join(" ")}</div>`;
+    }
+
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
+  }
+
   function visualizePayload(payload, call) {
+    if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
+
     const chips = [];
     if (call) {
       chips.push(chip(`${call.method} ${call.path}`));
@@ -764,12 +1045,31 @@
         if (Array.isArray(t.samples)) chips.push(chip(`samples:${t.samples.length}`));
         if (t.duration_s != null) chips.push(chip(`T=${t.duration_s}s`));
       }
+      if (payload.export && typeof payload.export === "object") {
+        if (payload.export.n_commands != null)
+          chips.push(chip(`export.cmds=${payload.export.n_commands}`));
+      }
+      if (payload.loaded && typeof payload.loaded === "object") {
+        if (payload.loaded.dof != null) chips.push(chip(`dof=${payload.loaded.dof}`));
+        if (payload.profile && payload.profile.id)
+          chips.push(chip(`profile=${payload.profile.id}`));
+      }
+      if (payload.algorithm) chips.push(chip(`algo=${payload.algorithm}`));
+      if (payload.job_id) chips.push(chip(`job=${payload.job_id}`));
+      // export step: command dialect bars
+      if (Array.isArray(payload.commands) && payload.commands.length) {
+        // handled below after chips
+      }
+      if (Array.isArray(payload.path) && payload.path.length)
+        chips.push(chip(`path:${payload.path.length}`));
     }
 
     let html = `<div class="viz-chips">${chips.join("")}</div>`;
 
-    // prefer tabular views for common list fields
     if (payload && typeof payload === "object") {
+      if (Array.isArray(payload.commands) && payload.commands.length) {
+        html += commandOpBars(payload.commands);
+      }
       for (const key of ["adapters", "algorithms", "profiles", "commands", "nominal", "measured", "frames", "samples", "runs", "results"]) {
         if (Array.isArray(payload[key]) && payload[key].length) {
           html += tableFromArray(payload[key], key);
@@ -783,7 +1083,7 @@
           payload.path.map((q, i) => {
             const row = { i };
             q.forEach((v, j) => {
-              row[`q${j}`] = v;
+              row[`q${j}`] = Number(v).toFixed(4);
             });
             return row;
           }),
@@ -796,6 +1096,121 @@
       payload
     )}</div>`;
     return html;
+  }
+
+  let r1PlayTimer = null;
+
+  function stopR1Playback() {
+    if (r1PlayTimer) {
+      clearInterval(r1PlayTimer);
+      r1PlayTimer = null;
+    }
+  }
+
+  async function fetchWorkspaceViz() {
+    await fetch("/api/proxy-target", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(target()),
+    });
+    const r = await fetch("/api/viz/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(target()),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      throw new Error(
+        typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+      );
+    }
+    return data;
+  }
+
+  function playPlanOnCanvas(workspace) {
+    if (!vizReady || !ArmViz || !workspace) return;
+    stopR1Playback();
+    if (ArmViz.setPaused) ArmViz.setPaused(true);
+    const data = Object.assign({}, workspace);
+    if (!data.path_frames && Array.isArray(data.frames)) data.path_frames = data.frames;
+    if (ArmViz.showWorkspace) {
+      ArmViz.showWorkspace(data, { keepCamera: false, fitCamera: true });
+    } else if (ArmViz.showTrajectory) {
+      ArmViz.showTrajectory(data, { keepCamera: false, fitCamera: true });
+    }
+    const hasTraj =
+      Array.isArray(data.traj_frames) && data.traj_frames.length > 1;
+    if (ArmViz.setPlayMode) ArmViz.setPlayMode(hasTraj ? "trajectory" : "path");
+    if (ArmViz.setRouteVisibility) {
+      ArmViz.setRouteVisibility({ path: true, traj: hasTraj });
+    }
+    if (ArmViz.restartPlayback) ArmViz.restartPlayback();
+    if (ArmViz.setPaused) ArmViz.setPaused(false);
+    const nPath = (data.path_frames || []).length;
+    const nTraj = (data.traj_frames || []).length;
+    if ($("vizHint")) {
+      $("vizHint").textContent = hasTraj
+        ? "规划轨迹动画播放中 · 路径 " + nPath + " 路点 · 轨迹 " + nTraj + " 采样"
+        : "规划路径动画播放中 · " + nPath + " 路点";
+    }
+    if ($("liveJointReadout")) {
+      const fr =
+        (hasTraj ? data.traj_frames[0] : null) ||
+        (data.path_frames && data.path_frames[0]) ||
+        null;
+      $("liveJointReadout").textContent = fr && fr.q
+        ? "规划回放 · q(rad) " + formatJoints(fr.q)
+        : "规划回放中";
+    }
+  }
+
+  function isPlanStepResult(stepId, payload) {
+    if (stepId === "plan") return true;
+    if (!payload || typeof payload !== "object") return false;
+    return (
+      Array.isArray(payload.path) ||
+      (payload.success != null && payload.algorithm != null)
+    );
+  }
+
+  function playMeasuredOnCanvas(measured) {
+    if (!vizReady || !ArmViz || !Array.isArray(measured) || !measured.length) return;
+    const frames = measured
+      .filter(function (fr) {
+        return fr && (fr.q_rad || fr.q);
+      })
+      .map(function (fr) {
+        return {
+          t: fr.t != null ? Number(fr.t) : 0,
+          q: fr.q_rad || fr.q,
+        };
+      });
+    if (!frames.length) return;
+    // Do not call showWorkspace here — it clears URDF when urdf is omitted.
+    stopR1Playback();
+    let i = 0;
+    const stepMs = Math.max(20, Math.min(80, Math.floor(2400 / frames.length)));
+    if (ArmViz.applyFrame) ArmViz.applyFrame(frames[0]);
+    r1PlayTimer = setInterval(function () {
+      i += 1;
+      if (i >= frames.length) {
+        stopR1Playback();
+        if (ArmViz.applyFrame) ArmViz.applyFrame(frames[frames.length - 1]);
+        if ($("vizHint"))
+          $("vizHint").textContent =
+            "R1 实测回放结束（" + frames.length + " 帧）· 见下方误差曲线";
+        return;
+      }
+      if (ArmViz.applyFrame) ArmViz.applyFrame(frames[i]);
+    }, stepMs);
+    if ($("liveJointReadout")) {
+      const last = frames[frames.length - 1];
+      $("liveJointReadout").textContent =
+        "R1 实测回放 · 末帧 q(rad) " + formatJoints(last.q);
+    }
+    if ($("vizHint"))
+      $("vizHint").textContent =
+        "R1 实测轨迹回放中（" + frames.length + " 帧）· 可在结果区查看误差曲线";
   }
 
   function showResult(op, stepResult, full) {
@@ -878,6 +1293,7 @@
         Ux.markAccept("catalog", true);
       }
       toast(`已加载 ${cases.length} 个接口`, "ok");
+      refreshCanvas({ fitCamera: true, keepCamera: false }).catch(function () {});
     } catch (err) {
       setHealth("fail", "清单失败");
       $("rawPane").textContent = String(err);
@@ -1150,12 +1566,642 @@
     }
   }
 
+  function setMidTab(name) {
+    document.querySelectorAll(".mid-tabs .tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.midTab === name);
+    });
+    if ($("apisMode")) $("apisMode").classList.toggle("hidden", name !== "apis");
+    if ($("recipesMode"))
+      $("recipesMode").classList.toggle("hidden", name !== "recipes");
+    if (name === "recipes") {
+      wf({ test: true }, "④ 功能组合：逐步点或一键跑完");
+      renderRecipePanel();
+    }
+  }
+
+  function currentRecipe() {
+    if (!Recipes || !Recipes.getRecipe) return null;
+    return Recipes.getRecipe(recipeId) || Recipes.getRecipe((Recipes.listRecipes()[0] || {}).id);
+  }
+
+  function initRecipeSelect() {
+    const sel = $("recipeSelect");
+    if (!sel || !Recipes || !Recipes.listRecipes) return;
+    const items = Recipes.listRecipes();
+    sel.innerHTML = items
+      .map(
+        (r) =>
+          `<option value="${escapeHtml(r.id)}">${escapeHtml(r.title)}</option>`
+      )
+      .join("");
+    if (!recipeId && items[0]) recipeId = items[0].id;
+    if (recipeId) sel.value = recipeId;
+    renderRecipePanel();
+  }
+
+  function resetRecipeSteps() {
+    recipeCtx = {};
+    recipeStepStatus = {};
+    recipeResults = {};
+    selectedRecipeStep = null;
+    renderRecipePanel();
+    $("vizPane").innerHTML =
+      '<div class="muted">功能组合已重置。可逐步执行或一键跑完；完成后点步骤可查看该步可视化。</div>';
+    $("rawPane").textContent = "尚无结果。";
+    setHealth("warn", "组合已重置");
+  }
+
+  function renderRecipePanel() {
+    const recipe = currentRecipe();
+    const sum = $("recipeSummary");
+    const host = $("recipeSteps");
+    if (!recipe || !host) return;
+    if (sum) sum.textContent = recipe.summary || "";
+    if (recipe.profileHint && $("profileId") && $("profileId").value !== recipe.profileHint) {
+      const opt = Array.from($("profileId").options || []).find(
+        (o) => o.value === recipe.profileHint
+      );
+      if (opt) {
+        $("profileId").value = recipe.profileHint;
+        persistTargetPrefs();
+        updateProfileAdapterHint();
+      }
+    }
+    host.innerHTML = "";
+    (recipe.steps || []).forEach((step) => {
+      const st = recipeStepStatus[step.id] || { status: "idle" };
+      const hasResult = !!recipeResults[step.id];
+      const row = document.createElement("div");
+      row.className =
+        "recipe-step" +
+        (st.status === "passed" ? " is-done" : "") +
+        (st.status === "failed" ? " is-fail" : "") +
+        (st.status === "running" ? " is-run" : "") +
+        (selectedRecipeStep === step.id ? " is-selected" : "");
+      const statusText =
+        st.status === "passed"
+          ? "通过"
+          : st.status === "failed"
+            ? "失败"
+            : st.status === "running"
+              ? "执行中…"
+              : "待执行";
+      row.innerHTML = `
+        <div class="recipe-step-head">
+          <span class="recipe-step-title">${escapeHtml(step.title)}</span>
+          <span class="recipe-step-status">${escapeHtml(statusText)}</span>
+        </div>
+        <div class="recipe-step-hint">${escapeHtml(step.hint || step.op || step.localPath || "")}${
+          step.op ? ` · <code>${escapeHtml(step.op)}</code>` : ""
+        }</div>
+        <div class="row recipe-step-actions">
+          <button type="button" class="btn compact" data-recipe-step="${escapeHtml(
+            step.id
+          )}">执行本步</button>
+          <button type="button" class="btn ghost compact" data-recipe-view="${escapeHtml(
+            step.id
+          )}" ${hasResult ? "" : "disabled"}>查看结果</button>
+        </div>`;
+      host.appendChild(row);
+      const btn = row.querySelector("[data-recipe-step]");
+      if (btn) {
+        btn.disabled = busy;
+        btn.addEventListener("click", () => runRecipeStep(step.id, { fromAll: false }));
+      }
+      const viewBtn = row.querySelector("[data-recipe-view]");
+      if (viewBtn) {
+        viewBtn.addEventListener("click", () => selectRecipeStepResult(step.id));
+      }
+    });
+  }
+
+  function recipeStepPayload(step, data) {
+    if (step.kind === "local") {
+      return { payload: data, call: null, raw: data };
+    }
+    const body = (Recipes && Recipes.responseJson(data)) || data;
+    const call = data && data.result && data.result.call;
+    return { payload: body, call: call || null, raw: data };
+  }
+
+  function selectRecipeStepResult(stepId) {
+    const entry = recipeResults[stepId];
+    if (!entry) return;
+    selectedRecipeStep = stepId;
+    renderRecipePanel();
+    showRecipePanel(entry.title, entry.payload, entry.ok, entry.call, {
+      overview: Object.keys(recipeResults).length > 1,
+    });
+  }
+
+  function buildRecipeOverviewHtml() {
+    const recipe = currentRecipe();
+    if (!recipe) return "";
+    const pills = (recipe.steps || [])
+      .filter((s) => recipeResults[s.id])
+      .map((s) => {
+        const r = recipeResults[s.id];
+        const cls =
+          "recipe-ov-pill" +
+          (r.ok ? " ok" : " fail") +
+          (selectedRecipeStep === s.id ? " active" : "");
+        return `<button type="button" class="${cls}" data-ov-step="${escapeHtml(
+          s.id
+        )}">${escapeHtml(s.title)}</button>`;
+      })
+      .join("");
+    if (!pills) return "";
+    return `<div class="recipe-run-overview"><div class="subhead">功能组合各步（点选查看）</div><div class="recipe-ov-steps">${pills}</div></div>`;
+  }
+
+  function showRecipePanel(title, payload, ok, call, opts) {
+    opts = opts || {};
+    const entry =
+      (selectedRecipeStep && recipeResults[selectedRecipeStep]) || null;
+    $("docTitle").textContent = title;
+    $("docBrief").textContent = ok
+      ? isEc616PullPayload(payload)
+        ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+        : isPlanStepResult(selectedRecipeStep, payload)
+          ? "规划结果 · 三维画布播放路径/轨迹动画"
+          : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
+      : "功能组合步骤失败";
+    $("docDetails").classList.add("hidden");
+    $("reqBox").classList.add("hidden");
+    let html = "";
+    if (opts.overview) html += buildRecipeOverviewHtml();
+    html += visualizePayload(payload, call || null);
+    if (ok && entry && entry.workspace) {
+      const ws = entry.workspace;
+      const nPath = (ws.path_frames || []).length;
+      const nTraj = (ws.traj_frames || []).length;
+      html =
+        `<div class="r1-verdict ok"><div class="r1-verdict-title">规划已上画布</div>` +
+        `<div class="r1-verdict-sub">路径 ${nPath} 路点` +
+        (nTraj ? ` · 时间轨迹 ${nTraj} 采样 · 动画播放中` : " · 按路点动画播放中") +
+        `</div></div>` +
+        html;
+    }
+    $("vizPane").innerHTML = html;
+    $("vizPane").querySelectorAll("[data-ov-step]").forEach((btn) => {
+      btn.addEventListener("click", () => selectRecipeStepResult(btn.dataset.ovStep));
+    });
+    $("rawPane").textContent = JSON.stringify(
+      {
+        step: selectedRecipeStep,
+        ok,
+        title,
+        result: payload,
+        workspace_summary: entry && entry.workspace
+          ? {
+              n_path: (entry.workspace.path_frames || []).length,
+              n_traj: (entry.workspace.traj_frames || []).length,
+              algorithm: entry.workspace.algorithm,
+              job_id: entry.workspace.job_id,
+            }
+          : null,
+        all_steps: Object.keys(recipeResults).map((id) => ({
+          id,
+          title: recipeResults[id].title,
+          ok: recipeResults[id].ok,
+        })),
+      },
+      null,
+      2
+    );
+    setTab("viz");
+    if (ok && isEc616PullPayload(payload) && payload.execution) {
+      if (ArmViz && ArmViz.setPaused) ArmViz.setPaused(true);
+      playMeasuredOnCanvas(payload.execution.measured || []);
+    } else if (ok && entry && entry.workspace) {
+      playPlanOnCanvas(entry.workspace);
+    }
+  }
+
+  async function runRecipeOpenapiStep(step) {
+    const body = step.buildBody ? step.buildBody(recipeCtx) : {};
+    const payload = {
+      ...target(),
+      op: step.op,
+      auto_prereq: false,
+      allow_destructive: false,
+      reset_context: false,
+      body,
+      body_provided: true,
+      params: null,
+      path_params: null,
+      params_provided: false,
+    };
+    const r = await fetch("/api/cases/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      throw new Error(
+        typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+      );
+    }
+    if (data.result && step.op) {
+      resultsByOp[step.op] = data.result;
+      renderCases();
+    }
+    updateCtx(data.context);
+    if (!data.ok) {
+      const err =
+        (data.result && data.result.check_error) ||
+        data.error ||
+        "步骤失败";
+      throw new Error(err);
+    }
+    if (step.after) step.after(recipeCtx, data);
+    return data;
+  }
+
+  function robotIpValue() {
+    const el = $("robotIp");
+    return el ? el.value.trim() : "";
+  }
+
+  async function runRecipeLocalStep(step) {
+    const opts = {
+      base_url: target().base_url,
+      timeout_s: target().timeout_s,
+      live: !!($("recipeLive") && $("recipeLive").checked),
+      robot_ip: robotIpValue(),
+    };
+    if (opts.live && !opts.robot_ip) {
+      throw new Error("真机执行请先填写控箱 IP（不写死实验室地址）");
+    }
+    const body = step.buildLocal
+      ? step.buildLocal(recipeCtx, opts)
+      : {
+          base_url: opts.base_url,
+          timeout_s: opts.timeout_s,
+          dry_run: !opts.live,
+          robot_ip: opts.robot_ip || null,
+        };
+    const r = await fetch(step.localPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      throw new Error(
+        typeof data.detail === "string"
+          ? data.detail
+          : JSON.stringify(data.detail || data)
+      );
+    }
+    if (data.ok === false) {
+      const msg =
+        (data.execution && data.execution.stop_reason) ||
+        (data.report && data.report.detail) ||
+        "本机执行未通过";
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+    if (step.after) step.after(recipeCtx, data);
+    return data;
+  }
+
+  async function runRecipeStep(stepId, opts) {
+    opts = opts || {};
+    if (busy && !opts.fromAll) return false;
+    const recipe = currentRecipe();
+    if (!recipe) return false;
+    const step = (recipe.steps || []).find((s) => s.id === stepId);
+    if (!step) return false;
+
+    if (!opts.fromAll) setBusy(true);
+    recipeStepStatus[step.id] = { status: "running" };
+    renderRecipePanel();
+    setHealth("warn", step.title + "…");
+    if (Ux && Ux.setTaskProgress)
+      Ux.setTaskProgress(true, "功能组合 · " + step.title, opts.progress || 0.1);
+
+    try {
+      let data;
+      if (step.kind === "local") data = await runRecipeLocalStep(step);
+      else data = await runRecipeOpenapiStep(step);
+      const packed = recipeStepPayload(step, data);
+      const viz = packed.payload != null ? packed.payload : packed;
+      const call = packed.call || null;
+      recipeResults[step.id] = {
+        title: step.title,
+        ok: true,
+        payload: viz,
+        call,
+        raw: packed.raw || data,
+      };
+      if (step.id === "plan" || step.op === "POST /api/plan/run") {
+        try {
+          const ws = await fetchWorkspaceViz();
+          recipeResults[step.id].workspace = ws;
+          recipeCtx.workspace = ws;
+        } catch (vizErr) {
+          toast("规划成功，但画布加载失败: " + String(vizErr.message || vizErr), "warn");
+        }
+      }
+      recipeStepStatus[step.id] = { status: "passed" };
+      selectedRecipeStep = step.id;
+      renderRecipePanel();
+      showRecipePanel(step.title, viz, true, call, {
+        overview: opts.fromAll || Object.keys(recipeResults).length > 1,
+      });
+      setHealth("ok", step.title + " 通过");
+      if (!opts.fromAll) toast(step.title + " 通过", "ok");
+      wf({ test: true, report: true }, "④ 步骤完成 · 点「查看结果」可回看任一步");
+      if (Ux && Ux.markAccept) {
+        Ux.markAccept("test", true);
+        Ux.markAccept("report", true);
+      }
+      return true;
+    } catch (err) {
+      const failPayload = { ok: false, error: String(err.message || err) };
+      recipeResults[step.id] = {
+        title: step.title,
+        ok: false,
+        payload: failPayload,
+        call: null,
+      };
+      recipeStepStatus[step.id] = {
+        status: "failed",
+        detail: String(err.message || err),
+      };
+      selectedRecipeStep = step.id;
+      renderRecipePanel();
+      showRecipePanel(step.title, failPayload, false, null, {
+        overview: opts.fromAll || Object.keys(recipeResults).length > 1,
+      });
+      setHealth("fail", step.title + " 失败");
+      toast(String(err.message || err), "err");
+      return false;
+    } finally {
+      if (!opts.fromAll) {
+        if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
+        setBusy(false);
+      }
+    }
+  }
+
+  async function runRecipeAll() {
+    if (busy || recipeRunning) return;
+    const recipe = currentRecipe();
+    if (!recipe) return;
+    recipeRunning = true;
+    setBusy(true);
+    recipeCtx = {};
+    recipeStepStatus = {};
+    recipeResults = {};
+    selectedRecipeStep = null;
+    renderRecipePanel();
+    setHealth("warn", "功能组合一键执行…");
+    if (Ux && Ux.setTaskProgress)
+      Ux.setTaskProgress(true, "功能组合一键执行…", 0.02);
+    let ok = true;
+    try {
+      const steps = recipe.steps || [];
+      for (let i = 0; i < steps.length; i++) {
+        const frac = (i + 0.5) / Math.max(1, steps.length);
+        if (Ux && Ux.setTaskProgress)
+          Ux.setTaskProgress(true, "功能组合 · " + steps[i].title, frac);
+        const passed = await runRecipeStep(steps[i].id, {
+          fromAll: true,
+          progress: frac,
+        });
+        if (!passed) {
+          ok = false;
+          break;
+        }
+      }
+      if (Object.keys(recipeResults).length) {
+        const lastId =
+          selectedRecipeStep ||
+          (recipe.steps || []).map((s) => s.id).filter((id) => recipeResults[id]).pop();
+        if (lastId) selectRecipeStepResult(lastId);
+      }
+      if (ok) {
+        setHealth("ok", "功能组合完成");
+        toast((recipe.title || "功能组合") + " 完成 · 可点各步查看结果", "ok");
+        wf(
+          { test: true, report: true },
+          "⑤ 功能组合完成 · 点步骤/胶囊查看各 API 可视化"
+        );
+      }
+    } finally {
+      recipeRunning = false;
+      if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
+      setBusy(false);
+    }
+  }
+
+  function setRobotLinkPill(kind, text) {
+    const el = $("robotLinkPill");
+    if (!el) return;
+    el.className = "pill " + (kind || "warn");
+    el.textContent = text;
+  }
+
+  function formatJoints(q) {
+    if (!Array.isArray(q) || !q.length) return "—";
+    return q
+      .slice(0, 6)
+      .map(function (v) {
+        return Number(v).toFixed(3);
+      })
+      .join("  ");
+  }
+
+  function initCanvas() {
+    if (!ArmViz || !$("vizHost")) return;
+    try {
+      ArmViz.init($("vizHost"), $("vizHint"));
+      vizReady = true;
+      if (ArmViz.setPaused) ArmViz.setPaused(true);
+      if (ArmViz.setVizEmpty) ArmViz.setVizEmpty(true);
+      window.addEventListener("resize", function () {
+        if (ArmViz.resize) ArmViz.resize();
+      });
+    } catch (err) {
+      console.warn("ArmViz init failed", err);
+      vizReady = false;
+    }
+  }
+
+  async function refreshCanvas(opts) {
+    opts = opts || {};
+    if (!vizReady || !ArmViz) return;
+    try {
+      await fetch("/api/proxy-target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(target()),
+      });
+      const r = await fetch("/api/viz/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...target(),
+          q: opts.q || null,
+          load_profile: opts.load_profile !== false,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+        );
+      }
+      data.path_frames = data.frames || data.path_frames || [];
+      data.traj_frames = data.traj_frames || [];
+      if (ArmViz.showWorkspace) {
+        ArmViz.showWorkspace(data, {
+          keepCamera: opts.keepCamera !== false,
+          fitCamera: !!opts.fitCamera,
+        });
+      } else if (ArmViz.showTrajectory) {
+        ArmViz.showTrajectory(data, {
+          keepCamera: opts.keepCamera !== false,
+          fitCamera: !!opts.fitCamera,
+        });
+      }
+      if (ArmViz.setPaused) ArmViz.setPaused(true);
+      if (ArmViz.setVizEmpty) ArmViz.setVizEmpty(false);
+      if ($("liveJointReadout") && !robotConnected) {
+        $("liveJointReadout").textContent =
+          "名义 q(rad) " + formatJoints(data.q || (data.frames && data.frames[0] && data.frames[0].q));
+      }
+    } catch (err) {
+      if ($("vizHint"))
+        $("vizHint").textContent = "画布加载失败: " + String(err.message || err);
+    }
+  }
+
+  function applyLiveJoints(q) {
+    if (!vizReady || !ArmViz || !Array.isArray(q)) return;
+    if (ArmViz.applyFrame) ArmViz.applyFrame({ q: q });
+    if ($("liveJointReadout")) {
+      $("liveJointReadout").textContent =
+        "实测 q(rad) " + formatJoints(q) + (robotConnected ? " · 已连接" : "");
+    }
+  }
+
+  function stopJointPoll() {
+    if (jointPollTimer) {
+      clearInterval(jointPollTimer);
+      jointPollTimer = null;
+    }
+  }
+
+  function startJointPoll() {
+    stopJointPoll();
+    jointPollTimer = setInterval(async function () {
+      if (!robotConnected) return;
+      try {
+        const r = await fetch("/api/robot/joints");
+        const data = await r.json();
+        if (!r.ok) {
+          const msg =
+            (data.detail && data.detail.message) ||
+            (typeof data.detail === "string" ? data.detail : "读角失败");
+          setRobotLinkPill("fail", "读角失败");
+          if ($("vizHint")) $("vizHint").textContent = String(msg);
+          return;
+        }
+        applyLiveJoints(data.q_rad);
+      } catch (err) {
+        setRobotLinkPill("fail", "读角异常");
+      }
+    }, 120);
+  }
+
+  async function connectRobot() {
+    const ip = robotIpValue();
+    if (!ip) {
+      toast("请先填写机械臂 IP", "warn");
+      setRobotLinkPill("warn", "未填 IP");
+      return;
+    }
+    setBusy(true);
+    setRobotLinkPill("warn", "连接中…");
+    try {
+      const r = await fetch("/api/robot/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          robot_ip: ip,
+          dialect: "ec616",
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          (data.detail && data.detail.message) ||
+            (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))
+        );
+      }
+      robotConnected = true;
+      if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = false;
+      if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "已连接";
+      setRobotLinkPill("ok", "已连接");
+      setHealth("ok", "机械臂已连接");
+      toast("已连接 " + ip, "ok");
+      await refreshCanvas({ fitCamera: true, keepCamera: false });
+      applyLiveJoints(data.q_rad);
+      if (ArmViz && ArmViz.setPaused) ArmViz.setPaused(true);
+      startJointPoll();
+      wf({ test: true }, "机械臂已连接 · 画布同步实测关节角");
+    } catch (err) {
+      robotConnected = false;
+      stopJointPoll();
+      setRobotLinkPill("fail", "连接失败");
+      toast(String(err.message || err), "err");
+      setHealth("fail", "连接失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnectRobot() {
+    stopJointPoll();
+    try {
+      await fetch("/api/robot/disconnect", { method: "POST" });
+    } catch (_) {}
+    robotConnected = false;
+    if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = true;
+    if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "连接";
+    setRobotLinkPill("warn", "未连接");
+    toast("已断开机械臂", "warn");
+    refreshCanvas({ keepCamera: true, fitCamera: false });
+  }
+
   $("btnLoad").addEventListener("click", loadCases);
   $("btnPrepare").addEventListener("click", prepare);
   $("btnRunAll").addEventListener("click", runAll);
+  $("btnRobotConnect") &&
+    $("btnRobotConnect").addEventListener("click", function () {
+      if (robotConnected) return;
+      connectRobot();
+    });
+  $("btnRobotDisconnect") &&
+    $("btnRobotDisconnect").addEventListener("click", disconnectRobot);
   $("btnCancelRunAll") &&
     $("btnCancelRunAll").addEventListener("click", cancelRunAll);
   $("btnTest").addEventListener("click", runSelected);
+  document.querySelectorAll(".mid-tabs .tab").forEach((t) => {
+    t.addEventListener("click", () => setMidTab(t.dataset.midTab));
+  });
+  $("recipeSelect") &&
+    $("recipeSelect").addEventListener("change", () => {
+      recipeId = $("recipeSelect").value;
+      resetRecipeSteps();
+    });
+  $("btnRecipeRunAll") &&
+    $("btnRecipeRunAll").addEventListener("click", runRecipeAll);
+  $("btnRecipeReset") &&
+    $("btnRecipeReset").addEventListener("click", resetRecipeSteps);
   $("btnFillDefault").addEventListener("click", async () => {
     if (!selectedOp) return;
     await selectCase(selectedOp);
@@ -1183,11 +2229,19 @@
     $("baseUrl").addEventListener("change", () => {
       persistTargetPrefs();
       $("targetPill").textContent = `目标 ${target().base_url}`;
+      fetch("/api/proxy-target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(target()),
+      }).catch(function () {});
     });
   $("profileId") &&
     $("profileId").addEventListener("change", function () {
       persistTargetPrefs();
       updateProfileAdapterHint();
+      if (!robotConnected) {
+        refreshCanvas({ fitCamera: true, keepCamera: false }).catch(function () {});
+      }
     });
 
   if (Ux && Ux.bindShell) {
@@ -1203,6 +2257,9 @@
       },
     });
   }
+
+  initRecipeSelect();
+  initCanvas();
 
   loadDefaults()
     .then(loadCases)
