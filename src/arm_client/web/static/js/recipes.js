@@ -218,6 +218,228 @@
         },
       ],
     },
+    {
+      id: "ec616_r4_hil",
+      title: "EC616 HIL 回归 (R4)",
+      summary:
+        "逐步可见：取固定 scene → PUT 场景 → 规划 → 可执行性 → export → 各注入场景（本机判断 stop_reason）。hil-run 仅 CI 批跑，不在此组合。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          hint: "Planner · elite_ec616",
+          kind: "openapi",
+          buildBody: function () {
+            return { id: "elite_ec616" };
+          },
+        },
+        {
+          id: "hil_scene",
+          title: "② 取固定障碍场景",
+          kind: "local",
+          localMethod: "GET",
+          localPath: "/api/ec616/hil/scene",
+          hint: "客户端 · GET /api/ec616/hil/scene",
+          after: function (ctx, data) {
+            ctx.scene = data.scene;
+            ctx.start_q = data.start_q;
+            ctx.goal_q = data.goal_q;
+            ctx.hil_seed = data.seed;
+          },
+        },
+        {
+          id: "put_scene",
+          title: "③ 写入场景",
+          op: "PUT /api/scene",
+          hint: "Planner · 固定 r4_pedestal 障碍",
+          kind: "openapi",
+          buildBody: function (ctx) {
+            return ctx.scene || { obstacles: [] };
+          },
+        },
+        {
+          id: "plan",
+          title: "④ 规划（固定种子）",
+          op: "POST /api/plan/run",
+          hint: "Planner · bi_rrt seed=7",
+          kind: "openapi",
+          buildBody: function (ctx) {
+            return {
+              start: ctx.start_q,
+              goal: ctx.goal_q,
+              params: {
+                algorithm: "bi_rrt",
+                seed: ctx.hil_seed || 7,
+                max_iterations: 8000,
+                timeout_s: 60,
+              },
+            };
+          },
+        },
+        {
+          id: "executability",
+          title: "⑤ 可执行性 L1+L2",
+          op: "POST /api/execution/executability",
+          hint: "Planner · ec616_tt",
+          kind: "openapi",
+          buildBody: function () {
+            return { adapter_id: "ec616_tt", include_tt: true };
+          },
+        },
+        {
+          id: "export",
+          title: "⑥ 导出 EC 契约",
+          op: "POST /api/execution/export",
+          hint: "Planner · require_executable",
+          kind: "openapi",
+          buildBody: function () {
+            return {
+              adapter_id: "ec616_tt",
+              max_commands: 20000,
+              require_executable: true,
+            };
+          },
+          after: function (ctx, data) {
+            const p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.nominal = p.nominal || [];
+          },
+        },
+        {
+          id: "happy",
+          title: "⑦ happy 拉流",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "客户端判断 · 期望 DONE",
+          expectStop: "DONE",
+          buildLocal: function (ctx, opts) {
+            const body = {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: !opts.live,
+              analyze: true,
+              adapter_id: "ec616_tt",
+              commands: ctx.commands || null,
+            };
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
+            return body;
+          },
+        },
+        {
+          id: "exec_gate",
+          title: "⑧ export 门闩（期望 409）",
+          kind: "local",
+          localPath: "/api/ec616/hil/export-gate",
+          hint: "客户端代调 Planner export · 收紧 TT 限幅",
+          buildLocal: function (_ctx, opts) {
+            return { base_url: opts.base_url, timeout_s: opts.timeout_s };
+          },
+        },
+        {
+          id: "mutate_max_delta",
+          title: "⑨ 篡改命令 → MAX_DELTA",
+          kind: "local",
+          localPath: "/api/ec616/hil/mutate",
+          hint: "客户端 · 只改 commands，不下发",
+          buildLocal: function (ctx) {
+            return { inject: "max_delta", commands: ctx.commands || [] };
+          },
+          after: function (ctx, data) {
+            ctx.commands_max_delta = data.commands;
+          },
+        },
+        {
+          id: "run_max_delta",
+          title: "⑩ 拉流（期望 MAX_DELTA）",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "客户端 SafetyGate 判定",
+          expectStop: "MAX_DELTA",
+          buildLocal: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: true,
+              analyze: true,
+              adapter_id: "ec616_tt",
+              commands: ctx.commands_max_delta || ctx.commands,
+            };
+          },
+        },
+        {
+          id: "mutate_soft",
+          title: "⑪ 篡改命令 → SOFT_LIMIT",
+          kind: "local",
+          localPath: "/api/ec616/hil/mutate",
+          hint: "客户端 · 只改 commands",
+          buildLocal: function (ctx) {
+            return { inject: "soft_limit", commands: ctx.commands || [] };
+          },
+          after: function (ctx, data) {
+            ctx.commands_soft = data.commands;
+          },
+        },
+        {
+          id: "run_soft",
+          title: "⑫ 拉流（期望 SOFT_LIMIT）",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          expectStop: "SOFT_LIMIT",
+          buildLocal: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: true,
+              analyze: true,
+              adapter_id: "ec616_tt",
+              commands: ctx.commands_soft || ctx.commands,
+            };
+          },
+        },
+        {
+          id: "run_tracking",
+          title: "⑬ 拉流（期望 TRACKING_LAG）",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "tracking_bias_rad + 紧 e_max · 客户端判定",
+          expectStop: "TRACKING_LAG",
+          buildLocal: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: true,
+              analyze: true,
+              adapter_id: "ec616_tt",
+              commands: ctx.commands,
+              e_max_deg: 0.5,
+              fault_debounce: 2,
+              tracking_bias_rad: 0.08,
+            };
+          },
+        },
+        {
+          id: "run_estop",
+          title: "⑭ 拉流（期望 ESTOP）",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "inject_estop_at_s · 客户端判定",
+          expectStop: "ESTOP",
+          buildLocal: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: true,
+              analyze: true,
+              adapter_id: "ec616_tt",
+              commands: ctx.commands,
+              inject_estop_at_s: 0.05,
+            };
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {

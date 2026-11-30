@@ -1851,10 +1851,18 @@
           dry_run: !opts.live,
           robot_ip: opts.robot_ip || null,
         };
-    const r = await fetch(step.localPath, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+    const method = step.localMethod || "POST";
+    const url =
+      method === "GET"
+        ? step.localPath
+        : step.localPath;
+    const r = await fetch(url, {
+      method: method,
+      headers:
+        method === "GET"
+          ? { Accept: "application/json" }
+          : { "Content-Type": "application/json", Accept: "application/json" },
+      body: method === "GET" ? undefined : JSON.stringify(body),
     });
     const data = await r.json();
     if (!r.ok) {
@@ -1864,10 +1872,22 @@
           : JSON.stringify(data.detail || data)
       );
     }
-    if (data.ok === false) {
+    const expectStop = step.expectStop;
+    if (expectStop) {
+      const got =
+        (data.execution && data.execution.stop_reason) ||
+        data.stop_reason ||
+        "";
+      if (String(got) !== String(expectStop)) {
+        throw new Error(
+          "期望 stop_reason=" + expectStop + "，实际=" + (got || "(空)")
+        );
+      }
+    } else if (data.ok === false) {
       const msg =
         (data.execution && data.execution.stop_reason) ||
         (data.report && data.report.detail) ||
+        data.error ||
         "本机执行未通过";
       throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
     }

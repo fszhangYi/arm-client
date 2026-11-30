@@ -6,6 +6,7 @@
 |------|------|----------|----------|----------|
 | Elite EC616 | `elite_ec616/` | 包内 `models/ec616/`（URDF+STL+AG95） | `tools/_ec616_api_repro.py` | `ec616_playback.mp4` |
 | CS66 client | `cs66_client/` | 包内 `models/cs66/`（URDF+臂体+EFG 七件） | `tools/_cs66_client_api_repro.py` | `cs66_client_playback.mp4` |
+| EC616 R4 HIL | `../hil/ec616_r4/` | 用内置 `elite_ec616` + 固定 scene | `tools/_r4_hil_smoke.py` / `POST /api/ec616/hil-run` | — |
 
 ## 通用前置
 

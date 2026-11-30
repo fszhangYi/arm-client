@@ -87,6 +87,53 @@ class Ec616PullBody(BaseModel):
     lag_max_s: float = Field(0.2, ge=0)
     fault_debounce: int = Field(3, ge=1)
     monitor_stale_s: float = Field(0.5, gt=0.05, le=5.0)
+    tracking_bias_rad: float = Field(
+        0.0, ge=0, description="R4：dry_run 实测偏置（rad），用于 TRACKING_LAG"
+    )
+    inject_estop_at_s: float | None = Field(
+        None, ge=0, description="R4：墙钟秒后软件急停"
+    )
+
+
+class Ec616HilMutateBody(BaseModel):
+    """R4 white-box: return mutated commands (client-side inject prep)."""
+
+    inject: str = Field(
+        ...,
+        description="max_delta | soft_limit（其它注入走 pull-run 参数）",
+    )
+    commands: list[dict[str, Any]] = Field(..., min_length=1)
+
+
+class Ec616HilExportGateBody(BaseModel):
+    """R4 white-box: call Planner export with tightened TT limits; expect 409."""
+
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=60.0, gt=1.0, le=600.0)
+    adapter_id: str = Field(default="ec616_tt")
+    stream_max_rad_s: float = Field(1e-9, gt=0)
+    max_delta_deg: float = Field(0.0001, gt=0)
+
+
+class Ec616HilBody(BaseModel):
+    """R4 batch (CI only): run scenario matrix. UI/recipe should use open steps."""
+
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=180.0, gt=1.0, le=600.0)
+    dry_run: bool = Field(True, description="默认软件 HIL；真机需 false + robot_ip")
+    robot_ip: str | None = Field(None, description="仅 dry_run=false 时需要")
+    scenario: str | None = Field(
+        None, description="单场景 id（happy/exec_gate/max_delta/…）；与 all 二选一"
+    )
+    all: bool = Field(
+        True, description="true=跑默认矩阵（不含 cs66_contrast）"
+    )
+    include_optional: bool = Field(
+        False, description="true 时附带 optional（如 cs66_contrast）"
+    )
+    manifest_path: str | None = Field(
+        None, description="省略则用 config/hil/ec616_r4/manifest.yaml"
+    )
 
 
 class RobotConnectBody(BaseModel):
@@ -672,6 +719,8 @@ def create_app(
                         fault_debounce=body.fault_debounce,
                         monitor_stale_s=body.monitor_stale_s,
                         soft_estop_check=_estop_check,
+                        tracking_bias_rad=float(body.tracking_bias_rad or 0.0),
+                        inject_estop_at_s=body.inject_estop_at_s,
                     )
                 except Ec616ExecutorError as exc:
                     raise HTTPException(
@@ -727,6 +776,98 @@ def create_app(
             raise
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/ec616/hil/scene")
+    def ec616_hil_scene() -> dict[str, Any]:
+        """R4 white-box: fixed obstacle scene JSON (PUT to Planner /api/scene)."""
+        from arm_client.hil import load_manifest, load_scene
+
+        man = load_manifest()
+        scene = load_scene(man)
+        return {
+            "ok": True,
+            "manifest_id": man.get("id"),
+            "n_obstacles": len(scene.get("obstacles") or []),
+            "scene": scene,
+            "start_q": man.get("start_q"),
+            "goal_q": man.get("goal_q"),
+            "seed": man.get("seed"),
+            "algorithm": man.get("algorithm"),
+        }
+
+    @app.post("/api/ec616/hil/mutate")
+    def ec616_hil_mutate(body: Ec616HilMutateBody) -> dict[str, Any]:
+        """R4 white-box: mutate exported commands; does not execute."""
+        from arm_client.hil import _mutate_max_delta, _mutate_soft_limit
+
+        inj = str(body.inject or "").lower().strip()
+        if inj == "max_delta":
+            cmds = _mutate_max_delta(list(body.commands))
+            note = "中段 tt_add_joint 加大 |Δq|，期望客户端 MAX_DELTA"
+        elif inj == "soft_limit":
+            cmds = _mutate_soft_limit(list(body.commands))
+            note = "首点关节越软限位，期望客户端 SOFT_LIMIT"
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="inject 仅支持 max_delta|soft_limit；tracking_lag/estop 用 pull-run 参数",
+            )
+        return {
+            "ok": True,
+            "inject": inj,
+            "n_commands": len(cmds),
+            "commands": cmds,
+            "note": note,
+        }
+
+    @app.post("/api/ec616/hil/export-gate")
+    def ec616_hil_export_gate(body: Ec616HilExportGateBody) -> dict[str, Any]:
+        """R4 white-box: Planner export require_executable with absurd TT limits."""
+        with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+            r = http.call(
+                "POST",
+                "/api/execution/export",
+                json_body={
+                    "adapter_id": body.adapter_id,
+                    "max_commands": 200,
+                    "require_executable": True,
+                    "stream_max_rad_s": body.stream_max_rad_s,
+                    "max_delta_deg": body.max_delta_deg,
+                },
+                expect={409, 200},
+            )
+            payload = r.response_json if isinstance(r.response_json, dict) else {}
+            ok = r.status == 409 and str(payload.get("error")) == "not_executable"
+            return {
+                "ok": ok,
+                "export_status": r.status,
+                "error": payload.get("error"),
+                "message": payload.get("message"),
+                "detail": payload.get("detail"),
+                "expect": {"http": 409, "error": "not_executable"},
+            }
+
+    @app.post("/api/ec616/hil-run")
+    def ec616_hil_run(body: Ec616HilBody) -> dict[str, Any]:
+        """R4 batch wrapper for CI smoke only — UI must use open recipe steps."""
+        from arm_client.hil import run_ec616_hil
+
+        all_scenarios = bool(body.all) and not body.scenario
+        try:
+            return run_ec616_hil(
+                base_url=body.base_url,
+                scenario=body.scenario,
+                all_scenarios=all_scenarios or (not body.scenario),
+                include_optional=bool(body.include_optional),
+                dry_run=bool(body.dry_run),
+                robot_ip=(body.robot_ip or None),
+                manifest_path=body.manifest_path,
+                timeout_s=body.timeout_s,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/robot/connect")
     def robot_connect(body: RobotConnectBody) -> dict[str, Any]:

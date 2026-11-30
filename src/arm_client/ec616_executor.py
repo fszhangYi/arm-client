@@ -363,8 +363,15 @@ def run_ec616_pull_commands(
     fault_debounce: int = 3,
     monitor_stale_s: float = 0.5,
     soft_estop_check: Optional[Any] = None,
+    tracking_bias_rad: float = 0.0,
+    inject_estop_at_s: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Execute exported EC dialect commands; return measured frames for analyze."""
+    """Execute exported EC dialect commands; return measured frames for analyze.
+
+    R4 inject hooks (dry_run / software HIL):
+      tracking_bias_rad — add to measured q before tracking check (→ TRACKING_LAG)
+      inject_estop_at_s — wall-clock soft estop after N seconds of the pull loop
+    """
     ip = ""
     tcp = 54321 if robot_tcp_port is None else int(robot_tcp_port)
     mon = 8056 if monitor_port is None else int(monitor_port)
@@ -434,7 +441,17 @@ def run_ec616_pull_commands(
     next_sample = 0.0
     stop_reason = "DONE"
 
+    bias = float(tracking_bias_rad or 0.0)
+    estop_at = (
+        float(inject_estop_at_s)
+        if inject_estop_at_s is not None and float(inject_estop_at_s) >= 0
+        else None
+    )
+
     def _poll_external_estop() -> None:
+        now = time.perf_counter() - t0
+        if estop_at is not None and now >= estop_at:
+            raise safety.trip(ESTOP, f"injected soft estop at t>={estop_at:g}s")
         if soft_estop_check is None:
             return
         try:
@@ -453,7 +470,9 @@ def run_ec616_pull_commands(
         try:
             safety.check_session_timeout()
             _poll_external_estop()
-            q = ex.read_joints_rad()
+            q = list(ex.read_joints_rad())
+            if bias:
+                q = [float(x) + bias for x in q]
         except SafetyFault as exc:
             faults.append(exc.code)
             stop_reason = exc.code
@@ -581,5 +600,7 @@ def run_ec616_pull_commands(
             "e_max_deg": e_max_deg,
             "fault_debounce": fault_debounce,
             "monitor_stale_s": monitor_stale_s,
+            "tracking_bias_rad": bias,
+            "inject_estop_at_s": estop_at,
         },
     }
