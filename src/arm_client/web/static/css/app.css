@@ -480,6 +480,19 @@ input, select {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.adv {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px 8px;
+  background: rgba(8, 12, 20, 0.28);
+}
+.adv > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 2px 0 6px;
+}
 
 /* R1 pull-run result panel */
 .r1-verdict {

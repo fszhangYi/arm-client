@@ -43,9 +43,11 @@ class RobotMonitor:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            armed = bool(self._executor.armed) if self._executor else False
             return {
                 "ok": True,
                 "connected": self._connected,
+                "armed": armed,
                 "robot_ip": self._robot_ip or None,
                 "dialect": self._dialect,
                 "q_rad": list(self._last_q) if self._connected else None,
@@ -53,6 +55,69 @@ class RobotMonitor:
                 "error": self._last_error,
                 "soft_estop": self._estop,
                 "phase": self._executor.phase if self._executor else self._safety.phase,
+                "safety": self._safety.snapshot(),
+                "reconnect_max": self._reconnect_max,
+                "reconnect_backoff_s": self._reconnect_backoff_s,
+            }
+
+    def configure(
+        self,
+        *,
+        reconnect_max: Optional[int] = None,
+        reconnect_backoff_s: Optional[float] = None,
+        monitor_stale_s: Optional[float] = None,
+        q_min: Optional[list[float]] = None,
+        q_max: Optional[list[float]] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if reconnect_max is not None:
+                self._reconnect_max = max(0, int(reconnect_max))
+                self._safety.cfg.reconnect_max = self._reconnect_max
+            if reconnect_backoff_s is not None:
+                self._reconnect_backoff_s = max(0.05, float(reconnect_backoff_s))
+                self._safety.cfg.reconnect_backoff_s = self._reconnect_backoff_s
+            if monitor_stale_s is not None:
+                self._safety.cfg.monitor_stale_s = max(0.05, float(monitor_stale_s))
+            if q_min is not None:
+                self._safety.cfg.q_min = [float(x) for x in list(q_min)[:6]]
+            if q_max is not None:
+                self._safety.cfg.q_max = [float(x) for x in list(q_max)[:6]]
+            if self._executor is not None:
+                self._executor.safety = self._safety
+                self._executor.max_delta_deg = self._safety.cfg.max_delta_deg
+            return self.status()
+
+    def arm(self) -> dict[str, Any]:
+        with self._lock:
+            if self._estop:
+                raise RobotMonitorError("estop", "软件急停已锁存，请先清急停")
+            if not self._connected or self._executor is None:
+                raise RobotMonitorError("not_connected", "请先连接机械臂")
+            try:
+                out = self._executor.arm()
+            except Ec616ExecutorError as exc:
+                raise RobotMonitorError(exc.code, exc.message) from exc
+            return {
+                "ok": True,
+                "armed": True,
+                "phase": self._executor.phase,
+                "result": out,
+                "safety": self._safety.snapshot(),
+            }
+
+    def disarm(self, *, stop: bool = True) -> dict[str, Any]:
+        with self._lock:
+            if not self._connected or self._executor is None:
+                raise RobotMonitorError("not_connected", "请先连接机械臂")
+            try:
+                out = self._executor.disarm(stop=stop)
+            except Ec616ExecutorError as exc:
+                raise RobotMonitorError(exc.code, exc.message) from exc
+            return {
+                "ok": True,
+                "armed": False,
+                "phase": self._executor.phase,
+                "result": out,
                 "safety": self._safety.snapshot(),
             }
 

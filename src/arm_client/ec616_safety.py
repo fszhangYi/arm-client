@@ -104,6 +104,9 @@ class Ec616SafetyGate:
                 "fault_debounce": self.cfg.fault_debounce,
                 "monitor_stale_s": self.cfg.monitor_stale_s,
                 "reconnect_max": self.cfg.reconnect_max,
+                "reconnect_backoff_s": self.cfg.reconnect_backoff_s,
+                "q_min": list(self.cfg.q_min),
+                "q_max": list(self.cfg.q_max),
             },
             "events": list(self.events[-16:]),
         }

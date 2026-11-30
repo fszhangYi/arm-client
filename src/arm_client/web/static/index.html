@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · API 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261130r6" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261130r7" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -70,8 +70,10 @@
           <input id="robotIp" type="text" placeholder="控箱地址，例如 192.168.1.10" spellcheck="false" autocomplete="off" />
         </label>
         <div class="row">
-          <button id="btnRobotConnect" class="btn primary" type="button" title="连接并监视关节角">连接</button>
+          <button id="btnRobotConnect" class="btn primary" type="button" title="连接并监视关节角（不使能）">连接</button>
           <button id="btnRobotDisconnect" class="btn ghost compact" type="button" hidden>断开</button>
+          <button id="btnRobotArm" class="btn compact" type="button" hidden title="使能 + TT_init（写轨迹前必点）">Arm</button>
+          <button id="btnRobotDisarm" class="btn ghost compact" type="button" hidden title="卸使能 / stop">Disarm</button>
           <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
           <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
         </div>
@@ -79,6 +81,19 @@
           <span id="robotLinkPill" class="pill warn">未连接</span>
           <span id="robotPhasePill" class="pill">phase IDLE</span>
         </div>
+        <details class="adv" id="robotSafetyPanel">
+          <summary>R2 安全参数</summary>
+          <label>重连次数 reconnect_max
+            <input id="reconnectMax" type="number" min="0" max="10" step="1" value="2" />
+          </label>
+          <label>监视超时 monitor_stale_s
+            <input id="monitorStaleS" type="number" min="0.05" max="5" step="0.05" value="0.5" />
+          </label>
+          <p class="muted" style="margin:4px 0 0;font-size:11.5px">软限位默认取 EC616 <code>q_min/q_max</code>（见 <code>ec616_safety.py</code>）；可用 API <code>/api/robot/safety-config</code> 覆盖。</p>
+          <div class="row">
+            <button id="btnRobotSafetyApply" class="btn compact" type="button">应用</button>
+          </div>
+        </details>
         <label>超时 Timeout (s)
           <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
         </label>
@@ -315,10 +330,10 @@
     </div>
   </div>
 
-  <script src="/static/js/viz3d.js?v=20261130r6"></script>
-  <script src="/static/js/form_sync.js?v=20261130r6"></script>
-  <script src="/static/js/ux.js?v=20261130r6"></script>
-  <script src="/static/js/recipes.js?v=20261130r6"></script>
-  <script src="/static/js/app.js?v=20261130r6"></script>
+  <script src="/static/js/viz3d.js?v=20261130r7"></script>
+  <script src="/static/js/form_sync.js?v=20261130r7"></script>
+  <script src="/static/js/ux.js?v=20261130r7"></script>
+  <script src="/static/js/recipes.js?v=20261130r7"></script>
+  <script src="/static/js/app.js?v=20261130r7"></script>
 </body>
 </html>

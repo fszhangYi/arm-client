@@ -96,6 +96,18 @@ class RobotConnectBody(BaseModel):
     monitor_port: int = Field(default=8056, ge=1, le=65535)
 
 
+class RobotDisarmBody(BaseModel):
+    stop: bool = Field(True, description="disarm 时是否调用 stop()")
+
+
+class RobotSafetyConfigBody(BaseModel):
+    reconnect_max: int | None = Field(None, ge=0, le=10)
+    reconnect_backoff_s: float | None = Field(None, gt=0.05, le=5.0)
+    monitor_stale_s: float | None = Field(None, gt=0.05, le=5.0)
+    q_min: list[float] | None = Field(None, description="软限位下限 rad×6")
+    q_max: list[float] | None = Field(None, description="软限位上限 rad×6")
+
+
 class VizPreviewBody(TargetBody):
     q: list[float] | None = Field(None, description="关节角 rad；缺省用构型 start_q")
     load_profile: bool = Field(True, description="预览前确保已 load-profile")
@@ -750,6 +762,41 @@ def create_app(
         from arm_client.robot_monitor import get_robot_monitor
 
         return get_robot_monitor().clear_estop()
+
+    @app.post("/api/robot/arm")
+    def robot_arm() -> dict[str, Any]:
+        from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+        try:
+            return get_robot_monitor().arm()
+        except RobotMonitorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+    @app.post("/api/robot/disarm")
+    def robot_disarm(body: RobotDisarmBody | None = None) -> dict[str, Any]:
+        from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+        stop = True if body is None else bool(body.stop)
+        try:
+            return get_robot_monitor().disarm(stop=stop)
+        except RobotMonitorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+    @app.post("/api/robot/safety-config")
+    def robot_safety_config(body: RobotSafetyConfigBody) -> dict[str, Any]:
+        from arm_client.robot_monitor import get_robot_monitor
+
+        return get_robot_monitor().configure(
+            reconnect_max=body.reconnect_max,
+            reconnect_backoff_s=body.reconnect_backoff_s,
+            monitor_stale_s=body.monitor_stale_s,
+            q_min=body.q_min,
+            q_max=body.q_max,
+        )
 
     @app.get("/api/robot/status")
     def robot_status() -> dict[str, Any]:

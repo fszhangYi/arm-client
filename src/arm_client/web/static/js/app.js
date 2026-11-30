@@ -102,8 +102,11 @@
       "robotIp",
       "btnRobotConnect",
       "btnRobotDisconnect",
+      "btnRobotArm",
+      "btnRobotDisarm",
       "btnRobotEstop",
       "btnRobotEstopClear",
+      "btnRobotSafetyApply",
     ].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = on;
@@ -2019,6 +2022,29 @@
     el.textContent = fault ? "phase " + p + " · " + fault : "phase " + p;
   }
 
+  function setRobotGateButtons(st) {
+    const connected = !!(st && st.connected);
+    const armed = !!(st && st.armed);
+    if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = !connected;
+    if ($("btnRobotArm")) $("btnRobotArm").hidden = !connected;
+    if ($("btnRobotDisarm")) $("btnRobotDisarm").hidden = !connected;
+    if ($("btnRobotArm")) $("btnRobotArm").disabled = !connected || armed || !!(st && st.soft_estop);
+    if ($("btnRobotDisarm")) $("btnRobotDisarm").disabled = !connected || !armed;
+    if ($("btnRobotConnect"))
+      $("btnRobotConnect").textContent = connected ? "已连接" : "连接";
+    if ($("reconnectMax") && st && st.reconnect_max != null)
+      $("reconnectMax").value = String(st.reconnect_max);
+    if (
+      $("monitorStaleS") &&
+      st &&
+      st.safety &&
+      st.safety.config &&
+      st.safety.config.monitor_stale_s != null
+    ) {
+      $("monitorStaleS").value = String(st.safety.config.monitor_stale_s);
+    }
+  }
+
   async function refreshRobotStatus() {
     try {
       const st = await (await fetch("/api/robot/status")).json();
@@ -2026,11 +2052,19 @@
         st.phase || (st.safety && st.safety.phase),
         st.safety && st.safety.last_fault
       );
+      setRobotGateButtons(st);
       if (st.soft_estop) {
         setRobotLinkPill("fail", "急停锁存");
         if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = false;
-      } else if (!st.connected && $("btnRobotEstopClear")) {
+      } else if ($("btnRobotEstopClear")) {
         $("btnRobotEstopClear").hidden = true;
+      }
+      if (st.connected) {
+        setRobotLinkPill(st.armed ? "ok" : "warn", st.armed ? "已使能" : "已连接·未使能");
+        robotConnected = true;
+      } else if (!st.soft_estop) {
+        setRobotLinkPill("warn", "未连接");
+        robotConnected = false;
       }
       return st;
     } catch (_) {
@@ -2177,17 +2211,16 @@
         );
       }
       robotConnected = true;
-      if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = false;
-      if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "已连接";
-      setRobotLinkPill("ok", "已连接");
+      setRobotLinkPill("warn", "已连接·未使能");
       setRobotPhasePill(data.phase || "OPEN", null);
+      await refreshRobotStatus();
       setHealth("ok", "机械臂已连接");
-      toast("已连接 " + ip, "ok");
+      toast("已连接 " + ip + "（需手动 Arm 才使能）", "ok");
       await refreshCanvas({ fitCamera: true, keepCamera: false });
       applyLiveJoints(data.q_rad);
       if (ArmViz && ArmViz.setPaused) ArmViz.setPaused(true);
       startJointPoll();
-      wf({ test: true }, "机械臂已连接 · 画布同步实测关节角");
+      wf({ test: true }, "已连接 · 点 Arm 使能后再写轨迹");
     } catch (err) {
       robotConnected = false;
       stopJointPoll();
@@ -2206,11 +2239,73 @@
       await fetch("/api/robot/disconnect", { method: "POST" });
     } catch (_) {}
     robotConnected = false;
-    if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = true;
-    if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "连接";
+    await refreshRobotStatus();
     setRobotLinkPill("warn", "未连接");
     toast("已断开机械臂", "warn");
     refreshCanvas({ keepCamera: true, fitCamera: false });
+  }
+
+  async function armRobot() {
+    try {
+      const r = await fetch("/api/robot/arm", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          (data.detail && data.detail.message) ||
+            (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))
+        );
+      }
+      setRobotPhasePill(data.phase || "ARMED", null);
+      await refreshRobotStatus();
+      toast("已 Arm（使能）", "ok");
+      setHealth("ok", "已使能");
+    } catch (err) {
+      toast(String(err.message || err), "err");
+      refreshRobotStatus();
+    }
+  }
+
+  async function disarmRobot() {
+    try {
+      const r = await fetch("/api/robot/disarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stop: true }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          (data.detail && data.detail.message) ||
+            (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))
+        );
+      }
+      setRobotPhasePill(data.phase || "STOPPED", null);
+      await refreshRobotStatus();
+      toast("已 Disarm", "warn");
+    } catch (err) {
+      toast(String(err.message || err), "err");
+      refreshRobotStatus();
+    }
+  }
+
+  async function applyRobotSafetyConfig() {
+    const body = {
+      reconnect_max: Number(($("reconnectMax") && $("reconnectMax").value) || 2),
+      monitor_stale_s: Number(($("monitorStaleS") && $("monitorStaleS").value) || 0.5),
+    };
+    try {
+      const r = await fetch("/api/robot/safety-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(JSON.stringify(data.detail || data));
+      await refreshRobotStatus();
+      toast("已应用安全参数", "ok");
+    } catch (err) {
+      toast(String(err.message || err), "err");
+    }
   }
 
   $("btnLoad").addEventListener("click", loadCases);
@@ -2223,6 +2318,10 @@
     });
   $("btnRobotDisconnect") &&
     $("btnRobotDisconnect").addEventListener("click", disconnectRobot);
+  $("btnRobotArm") && $("btnRobotArm").addEventListener("click", armRobot);
+  $("btnRobotDisarm") && $("btnRobotDisarm").addEventListener("click", disarmRobot);
+  $("btnRobotSafetyApply") &&
+    $("btnRobotSafetyApply").addEventListener("click", applyRobotSafetyConfig);
   $("btnRobotEstop") &&
     $("btnRobotEstop").addEventListener("click", async function () {
       try {
@@ -2231,11 +2330,10 @@
         if (!r.ok) throw new Error(JSON.stringify(data.detail || data));
         robotConnected = false;
         stopJointPoll();
-        if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = true;
-        if ($("btnRobotConnect")) $("btnRobotConnect").textContent = "连接";
         if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = false;
         setRobotLinkPill("fail", "急停锁存");
         setRobotPhasePill("FAULT", "ESTOP");
+        await refreshRobotStatus();
         setHealth("fail", "软件急停");
         toast("已触发软件急停", "err");
       } catch (err) {
@@ -2249,6 +2347,7 @@
         if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = true;
         setRobotLinkPill("warn", "未连接");
         setRobotPhasePill("STOPPED", null);
+        await refreshRobotStatus();
         toast("已清除急停锁存，可重新连接", "ok");
       } catch (err) {
         toast(String(err.message || err), "err");
