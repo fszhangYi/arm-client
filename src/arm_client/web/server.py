@@ -68,6 +68,22 @@ class BundleBody(TargetBody):
     pass
 
 
+class Ec616PullBody(BaseModel):
+    """Run exported EC616 TT commands locally, then optionally analyze on planner."""
+
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=180.0, gt=1.0, le=600.0)
+    dry_run: bool = Field(True, description="true=不连真机；false=需要 elirobots")
+    analyze: bool = Field(True, description="执行后 POST /api/execution/sessions/analyze")
+    commands: list[dict[str, Any]] | None = Field(
+        None, description="省略则先向目标 POST /api/execution/export（需已有轨迹）"
+    )
+    adapter_id: str = Field(default="ec616_tt")
+    e_max_deg: float = Field(3.0, gt=0)
+    lag_max_s: float = Field(0.2, ge=0)
+    fault_debounce: int = Field(3, ge=1)
+
+
 _run_lock = threading.Lock()
 _ctx_lock = threading.Lock()
 _last_report: dict[str, Any] | None = None
@@ -528,6 +544,87 @@ def create_app(
     @app.get("/api/validate/progress")
     def validate_progress() -> dict[str, Any]:
         return {"ok": True, **_validate_progress}
+
+    @app.post("/api/ec616/pull-run")
+    def ec616_pull_run(body: Ec616PullBody) -> dict[str, Any]:
+        """R1: execute ec616_tt dialect on this host; planner only scores."""
+        from arm_client.ec616_executor import Ec616ExecutorError, run_ec616_pull_commands
+
+        commands = list(body.commands or [])
+        export_payload: dict[str, Any] | None = None
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                if not commands:
+                    exp = http.call(
+                        "POST",
+                        "/api/execution/export",
+                        json_body={"adapter_id": body.adapter_id, "max_commands": 20000},
+                    )
+                    if not exp.ok:
+                        raise HTTPException(
+                            status_code=502,
+                            detail=exp.response_json or exp.error or "export failed",
+                        )
+                    export_payload = exp.response_json if isinstance(exp.response_json, dict) else {}
+                    commands = list((export_payload or {}).get("commands") or [])
+                if not commands:
+                    raise HTTPException(status_code=400, detail="no EC commands to run")
+                try:
+                    result = run_ec616_pull_commands(commands, dry_run=body.dry_run)
+                except Ec616ExecutorError as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"code": exc.code, "message": exc.message},
+                    ) from exc
+                report = None
+                if body.analyze and result.get("measured"):
+                    nominal = list((export_payload or {}).get("nominal") or [])
+                    if not nominal:
+                        # rebuild minimal nominal from tt_add_joint
+                        for c in commands:
+                            if str(c.get("op")) != "tt_add_joint":
+                                continue
+                            q = c.get("joints_rad")
+                            if q is None:
+                                continue
+                            nominal.append(
+                                {
+                                    "t": c.get("t") or 0.0,
+                                    "q_rad": q,
+                                    "op": "tt_add_joint",
+                                    "i": c.get("i"),
+                                }
+                            )
+                    an = http.call(
+                        "POST",
+                        "/api/execution/sessions/analyze",
+                        json_body={
+                            "adapter_id": body.adapter_id,
+                            "measured": result["measured"],
+                            "nominal": nominal,
+                            "stop_reason": result.get("stop_reason"),
+                            "e_max_deg": body.e_max_deg,
+                            "lag_max_s": body.lag_max_s,
+                            "fault_debounce": body.fault_debounce,
+                        },
+                    )
+                    report = an.response_json if an.ok else {"ok": False, "detail": an.response_json}
+                return {
+                    "ok": bool(result.get("ok")),
+                    "execution": result,
+                    "export": {
+                        "adapter_id": (export_payload or {}).get("adapter_id") or body.adapter_id,
+                        "n_commands": len(commands),
+                        "n_nominal": len((export_payload or {}).get("nominal") or []),
+                    }
+                    if export_payload is not None
+                    else {"n_commands": len(commands)},
+                    "report": report,
+                }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:

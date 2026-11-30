@@ -15,7 +15,7 @@ STATIC_CHOICES: dict[str, list[str]] = {
     "collision_mode": ["sphere_approx", "aabb", "mesh"],
     "type": ["aabb", "sphere", "mesh"],  # tool / obstacle
     "mesh_unit": ["m", "mm"],
-    "adapter_id": ["cs66_servoj", "cs66_trajectory"],
+    "adapter_id": ["cs66_servoj", "cs66_trajectory", "ec616_tt"],
     "continuity": ["coast", "stop"],
     "method": ["trapezoid", "scurve"],
     "source": ["timed", "densified", "path"],

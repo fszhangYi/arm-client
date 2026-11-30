@@ -1,0 +1,393 @@
+"""Elite EC616 pull-mode executor (elirobots → elite.EC).
+
+Mirrors sensors elite_write safety contract:
+  open = connect + monitor only; arm() enables TT; writes require armed.
+Server never connects — this module runs in arm-client.
+"""
+
+from __future__ import annotations
+
+import math
+import socket
+import threading
+import time
+from typing import Any, Optional, Sequence
+
+
+class Ec616ExecutorError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _finite6(values: Sequence[Any]) -> list[float]:
+    out: list[float] = []
+    for i in range(6):
+        try:
+            x = float(values[i]) if i < len(values) else 0.0
+        except (TypeError, ValueError, IndexError):
+            x = 0.0
+        if not math.isfinite(x):
+            raise Ec616ExecutorError("invalid_joint", f"joint[{i}] not finite")
+        out.append(x)
+    return out
+
+
+def probe_tcp(host: str, port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+class Ec616TtExecutor:
+    """Execute ec616_tt command dialect; dry_run needs no SDK."""
+
+    def __init__(
+        self,
+        *,
+        robot_ip: str = "10.111.34.200",
+        robot_tcp_port: int = 54321,
+        monitor_port: int = 8056,
+        tt_t: float = 0.008,
+        max_delta_deg: float = 2.0,
+        response_enable: int = 0,
+        dry_run: bool = True,
+    ) -> None:
+        self.robot_ip = str(robot_ip)
+        self.robot_tcp_port = int(robot_tcp_port)
+        self.monitor_port = int(monitor_port)
+        self.tt_t = max(0.004, float(tt_t))
+        self.max_delta_deg = max(0.05, float(max_delta_deg))
+        self.response_enable = int(response_enable)
+        self.dry_run = bool(dry_run)
+        self._robot: Any = None
+        self._opened = False
+        self._armed = False
+        self._lock = threading.RLock()
+        self._last_cmd_rad: Optional[list[float]] = None
+
+    @property
+    def armed(self) -> bool:
+        return self._armed
+
+    def probe(self) -> dict[str, Any]:
+        tcp_ok = probe_tcp(self.robot_ip, self.robot_tcp_port)
+        sdk = False
+        sdk_err = None
+        try:
+            from elite import EC  # noqa: F401
+
+            sdk = True
+        except Exception as exc:  # noqa: BLE001
+            sdk_err = str(exc)
+        return {
+            "ok": bool(self.dry_run or (tcp_ok and sdk)),
+            "dry_run": self.dry_run,
+            "robot_ip": self.robot_ip,
+            "robot_tcp_port": self.robot_tcp_port,
+            "monitor_port": self.monitor_port,
+            "tcp_open": tcp_ok,
+            "elirobots": sdk,
+            "elirobots_error": sdk_err,
+        }
+
+    def open(self) -> dict[str, Any]:
+        with self._lock:
+            if self._opened:
+                return {"ok": True, "opened": True, "dry_run": self.dry_run}
+            if self.dry_run:
+                self._opened = True
+                self._last_cmd_rad = None
+                return {"ok": True, "opened": True, "dry_run": True}
+            try:
+                from elite import EC
+            except Exception as exc:  # noqa: BLE001
+                raise Ec616ExecutorError(
+                    "sdk_missing",
+                    f"elirobots/elite.EC unavailable: {exc}",
+                ) from exc
+            if not probe_tcp(self.robot_ip, self.robot_tcp_port):
+                raise Ec616ExecutorError(
+                    "unreachable",
+                    f"TCP {self.robot_ip}:{self.robot_tcp_port} closed",
+                )
+            robot = EC(ip=self.robot_ip, auto_connect=True)
+            if hasattr(robot, "monitor_thread_run"):
+                robot.monitor_thread_run()
+            self._robot = robot
+            self._opened = True
+            try:
+                self._last_cmd_rad = self._read_joints_rad_unlocked()
+            except Exception:  # noqa: BLE001
+                self._last_cmd_rad = [0.0] * 6
+            return {"ok": True, "opened": True, "dry_run": False}
+
+    def arm(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._opened:
+                raise Ec616ExecutorError("not_open", "call open() before arm()")
+            if self.dry_run:
+                self._armed = True
+                # Keep last_cmd unset so first tt_add_joint seeds without a fake zero jump.
+                return {"ok": True, "armed": True, "dry_run": True, "tt_t": self.tt_t}
+            robot = self._robot
+            if robot is None:
+                raise Ec616ExecutorError("not_connected", "robot missing")
+            try:
+                state = getattr(getattr(robot, "state", None), "name", None) or str(
+                    getattr(robot, "state", "")
+                )
+                if "PLAY" in str(state).upper() and hasattr(robot, "stop"):
+                    robot.stop()
+                if hasattr(robot, "robot_servo_on"):
+                    robot.robot_servo_on()
+                if hasattr(robot, "set_servo_status"):
+                    robot.set_servo_status(1)
+                if hasattr(robot, "TT_init"):
+                    robot.TT_init(t=self.tt_t, response_enable=self.response_enable)
+                self._armed = True
+                try:
+                    self._last_cmd_rad = self._read_joints_rad_unlocked()
+                except Exception:  # noqa: BLE001
+                    pass
+                return {
+                    "ok": True,
+                    "armed": True,
+                    "dry_run": False,
+                    "tt_t": self.tt_t,
+                }
+            except Ec616ExecutorError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._armed = False
+                raise Ec616ExecutorError("arm_failed", str(exc)) from exc
+
+    def disarm(self, *, stop: bool = True) -> dict[str, Any]:
+        with self._lock:
+            err = None
+            if not self.dry_run and self._robot is not None and stop:
+                try:
+                    if hasattr(self._robot, "stop"):
+                        self._robot.stop()
+                except Exception as exc:  # noqa: BLE001
+                    err = str(exc)
+            self._armed = False
+            out = {"ok": err is None, "armed": False, "stopped": bool(stop)}
+            if err:
+                out["error"] = err
+            return out
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self.disarm(stop=True)
+            except Exception:  # noqa: BLE001
+                pass
+            if not self.dry_run and self._robot is not None:
+                try:
+                    if hasattr(self._robot, "monitor_thread_stop"):
+                        self._robot.monitor_thread_stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    if hasattr(self._robot, "disconnect_from_robot"):
+                        self._robot.disconnect_from_robot()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._robot = None
+            self._opened = False
+            self._armed = False
+
+    def _read_joints_rad_unlocked(self) -> list[float]:
+        if self.dry_run or self._robot is None:
+            return list(self._last_cmd_rad or [0.0] * 6)
+        pos = getattr(getattr(self._robot, "monitor_info", None), "machinePos", None)
+        if pos is None or len(pos) < 6:
+            raise Ec616ExecutorError("monitor", "monitor_info.machinePos unavailable")
+        deg = _finite6(pos)
+        return [math.radians(x) for x in deg]
+
+    def read_joints_rad(self) -> list[float]:
+        with self._lock:
+            return self._read_joints_rad_unlocked()
+
+    def write_joints_rad(self, q_rad: Sequence[float]) -> dict[str, Any]:
+        q = _finite6(q_rad)
+        with self._lock:
+            if not self._armed:
+                raise Ec616ExecutorError("not_armed", "arm not armed; call arm() first")
+            # First command after arm: seed without delta gate (live uses measured pose).
+            if self._last_cmd_rad is None:
+                self._last_cmd_rad = list(q)
+                if self.dry_run:
+                    return {"ok": True, "dry_run": True, "joints_rad": q, "seeded": True}
+            prev = self._last_cmd_rad
+            max_delta = math.radians(self.max_delta_deg)
+            peak = max(abs(q[i] - prev[i]) for i in range(6))
+            if peak > max_delta + 1e-9:
+                raise Ec616ExecutorError(
+                    "max_delta",
+                    f"|Δq|={math.degrees(peak):.2f}° > max_delta_deg={self.max_delta_deg}",
+                )
+            if self.dry_run:
+                self._last_cmd_rad = q
+                return {"ok": True, "dry_run": True, "joints_rad": q}
+            if self._robot is None or not hasattr(self._robot, "TT_add_joint"):
+                raise Ec616ExecutorError("no_tt", "elite.EC missing TT_add_joint")
+            deg = [math.degrees(x) for x in q]
+            self._robot.TT_add_joint(deg)
+            self._last_cmd_rad = q
+            return {"ok": True, "dry_run": False, "joints_deg": deg}
+
+
+def run_ec616_pull_commands(
+    commands: Sequence[dict[str, Any]],
+    *,
+    dry_run: bool = True,
+    sample_hz: float = 50.0,
+    robot_ip: Optional[str] = None,
+    robot_tcp_port: Optional[int] = None,
+    monitor_port: Optional[int] = None,
+    tt_t: Optional[float] = None,
+    max_delta_deg: Optional[float] = None,
+) -> dict[str, Any]:
+    """Execute exported EC dialect commands; return measured frames for analyze."""
+    # Pull defaults from preamble when present.
+    ip = robot_ip or "10.111.34.200"
+    tcp = 54321 if robot_tcp_port is None else int(robot_tcp_port)
+    mon = 8056 if monitor_port is None else int(monitor_port)
+    period = 0.008 if tt_t is None else float(tt_t)
+    max_d = 2.0 if max_delta_deg is None else float(max_delta_deg)
+    resp = 0
+    for c in commands:
+        op = str(c.get("op") or "")
+        if op == "connect_ec":
+            if c.get("robot_ip"):
+                ip = str(c["robot_ip"])
+            if c.get("robot_tcp_port") is not None:
+                tcp = int(c["robot_tcp_port"])
+            if c.get("monitor_port") is not None:
+                mon = int(c["monitor_port"])
+        if op == "tt_init":
+            if c.get("tt_t") is not None:
+                period = float(c["tt_t"])
+            if c.get("response_enable") is not None:
+                resp = int(c["response_enable"])
+        if op == "tt_add_joint" and c.get("max_delta_deg") is not None:
+            max_d = float(c["max_delta_deg"])
+            if c.get("tt_t") is not None:
+                period = float(c["tt_t"])
+
+    ex = Ec616TtExecutor(
+        robot_ip=ip,
+        robot_tcp_port=tcp,
+        monitor_port=mon,
+        tt_t=period,
+        max_delta_deg=max_d,
+        response_enable=resp,
+        dry_run=dry_run,
+    )
+    measured: list[dict[str, Any]] = []
+    faults: list[str] = []
+    t0 = time.perf_counter()
+    sample_dt = 1.0 / max(1.0, float(sample_hz))
+    next_sample = 0.0
+    stop_reason = "DONE"
+
+    def _sample(t_nom: float) -> None:
+        nonlocal next_sample
+        now = time.perf_counter() - t0
+        if now + 1e-9 < next_sample:
+            return
+        try:
+            q = ex.read_joints_rad()
+        except Exception as exc:  # noqa: BLE001
+            faults.append(f"sample:{exc}")
+            return
+        measured.append(
+            {
+                "t": round(now, 4),
+                "t_nom_followed": round(float(t_nom), 4),
+                "q_rad": [round(x, 6) for x in q],
+            }
+        )
+        next_sample = now + sample_dt
+
+    try:
+        probe = ex.probe()
+        if not dry_run and not probe.get("elirobots"):
+            raise Ec616ExecutorError(
+                "sdk_missing",
+                probe.get("elirobots_error") or "elirobots missing",
+            )
+        ex.open()
+        _sample(0.0)
+        for c in commands:
+            op = str(c.get("op") or "")
+            if op in {"connect_ec"}:
+                continue
+            if op == "arm":
+                ex.arm()
+                _sample(float(c.get("t") or 0.0))
+                continue
+            if op == "tt_init":
+                # arm() already called TT_init; keep for dialect completeness
+                if not ex.armed:
+                    ex.arm()
+                continue
+            if op == "tt_add_joint":
+                q = c.get("joints_rad")
+                if q is None and c.get("joints_deg") is not None:
+                    q = [math.radians(float(x)) for x in c["joints_deg"]]
+                if q is None:
+                    continue
+                t_nom = float(c.get("t") or 0.0)
+                try:
+                    ex.write_joints_rad(q)
+                except Ec616ExecutorError as exc:
+                    faults.append(exc.code)
+                    stop_reason = "TRACKING_LAG" if exc.code == "max_delta" else "FAULT"
+                    break
+                # pace roughly to tt_t
+                time.sleep(max(0.0, period * 0.85))
+                _sample(t_nom)
+                continue
+            if op == "stop":
+                ex.disarm(stop=True)
+                _sample(float(c.get("t") or 0.0))
+                continue
+        else:
+            if ex.armed:
+                ex.disarm(stop=True)
+    except Ec616ExecutorError as exc:
+        stop_reason = exc.code.upper()
+        faults.append(exc.code)
+    except Exception as exc:  # noqa: BLE001
+        stop_reason = "FAULT"
+        faults.append(str(exc))
+    finally:
+        try:
+            ex.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    return {
+        "ok": stop_reason == "DONE" and not faults,
+        "dry_run": dry_run,
+        "stop_reason": stop_reason,
+        "faults": faults,
+        "n_commands": len(commands),
+        "n_measured": len(measured),
+        "measured": measured,
+        "probe": probe if "probe" in locals() else None,
+        "config": {
+            "robot_ip": ip,
+            "robot_tcp_port": tcp,
+            "monitor_port": mon,
+            "tt_t": period,
+            "max_delta_deg": max_d,
+        },
+    }
