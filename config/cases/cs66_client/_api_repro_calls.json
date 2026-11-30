@@ -1,0 +1,287 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/runtime/profiles",
+    "status": 200,
+    "body": {
+      "id": "cs66_client",
+      "label": "CS66 (client pack)",
+      "description": "Client-owned CS66+EFG meshes; id aliases away from elite_cs66",
+      "from_path": "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\robot.yaml",
+      "scene": {
+        "frame": "world",
+        "collision_mode": "mesh",
+        "check_self_collision": true,
+        "obstacles": [
+          {
+            "id": "table",
+            "type": "aabb",
+            "enabled": true,
+            "xyz": [
+              0.45,
+              0.1,
+              0.05
+            ],
+            "rpy": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "size": [
+              0.35,
+              0.4,
+              0.08
+            ]
+          },
+          {
+            "id": "pillar",
+            "type": "aabb",
+            "enabled": true,
+            "xyz": [
+              0.28,
+              -0.15,
+              0.35
+            ],
+            "rpy": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "size": [
+              0.1,
+              0.1,
+              0.4
+            ]
+          }
+        ]
+      },
+      "plan_defaults": {
+        "space": "joint",
+        "seed": 7,
+        "max_iterations": 10000,
+        "goal_tolerance": 0.12,
+        "step_size": 0.18,
+        "collision_resolution": 0.08,
+        "timeout_s": 60,
+        "return_tree": false,
+        "tree_max_nodes": 2000,
+        "strict_params": false,
+        "default_algorithm": "bi_rrt",
+        "extra": {
+          "goal_bias": 0.25
+        }
+      },
+      "start_q": [
+        3.0423,
+        -1.8483,
+        1.8505,
+        -2.771,
+        4.6625,
+        0.006
+      ],
+      "goal_q": [
+        3.034,
+        -2.0041,
+        1.9962,
+        -1.5091,
+        4.7527,
+        0.0061
+      ],
+      "activate": true,
+      "overwrite": true
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/runtime/load-case",
+    "status": 200,
+    "body": {
+      "path": "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client"
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/model/tool",
+    "status": 200,
+    "body": {
+      "enabled": true,
+      "name": "efg_c65_client",
+      "type": "aabb",
+      "use_mesh": true,
+      "pose": {
+        "xyz": [
+          0.0157,
+          -0.008,
+          0.1838
+        ],
+        "rpy": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "radius": 0.2034,
+      "size": [
+        0.1215,
+        0.106,
+        0.3735
+      ],
+      "mesh_unit": "m",
+      "mesh_paths": [
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_base.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_left_finger_base.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_right_finger_base.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_left_fingertip.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_right_fingertip.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_camera_bracket.STL",
+        "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\models\\cs66\\meshes\\efg_c65_camera_clamp.STL"
+      ]
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/scene?persist=false",
+    "status": 200,
+    "body": {
+      "frame": "world",
+      "collision_mode": "mesh",
+      "check_self_collision": true,
+      "obstacles": [
+        {
+          "id": "table",
+          "type": "aabb",
+          "enabled": true,
+          "xyz": [
+            0.45,
+            0.1,
+            0.05
+          ],
+          "rpy": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "size": [
+            0.35,
+            0.4,
+            0.08
+          ]
+        },
+        {
+          "id": "pillar",
+          "type": "aabb",
+          "enabled": true,
+          "xyz": [
+            0.28,
+            -0.15,
+            0.35
+          ],
+          "rpy": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "size": [
+            0.1,
+            0.1,
+            0.4
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/model/fk",
+    "status": 200,
+    "body": {
+      "q": [
+        3.0423,
+        -1.8483,
+        1.8505,
+        -2.771,
+        4.6625,
+        0.006
+      ]
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/model/preview_fk",
+    "status": 200,
+    "body": {
+      "q": [
+        3.0423,
+        -1.8483,
+        1.8505,
+        -2.771,
+        4.6625,
+        0.006
+      ]
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/run",
+    "status": 200,
+    "body": {
+      "start": [
+        3.0423,
+        -1.8483,
+        1.8505,
+        -2.771,
+        4.6625,
+        0.006
+      ],
+      "goal": [
+        3.034,
+        -2.0041,
+        1.9962,
+        -1.5091,
+        4.7527,
+        0.0061
+      ],
+      "params": {
+        "algorithm": "bi_rrt",
+        "seed": 7,
+        "timeout_s": 60,
+        "max_iterations": 10000,
+        "goal_tolerance": 0.12,
+        "step_size": 0.18,
+        "collision_resolution": 0.08
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/plan/last/trajectory?include_samples=false",
+    "status": 200,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/last/video",
+    "status": 200,
+    "body": {
+      "source": "trajectory",
+      "speed": 0.5,
+      "fps": 20,
+      "width": 1600,
+      "height": 900,
+      "cameras": [
+        "iso",
+        "front",
+        "side",
+        "top"
+      ],
+      "layout": "grid",
+      "show_path": true,
+      "show_traj": true,
+      "max_duration_s": 120,
+      "job_id": "5add6bbf-4fab-4336-88f3-855f29581863"
+    },
+    "saved_to": "c:\\Users\\user\\Desktop\\arm-client\\config\\cases\\cs66_client\\cs66_client_playback.mp4",
+    "size_bytes": 855748,
+    "x_video_renderer": "canvas"
+  }
+]

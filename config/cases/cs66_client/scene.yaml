@@ -1,0 +1,18 @@
+frame: world
+collision_mode: mesh
+check_self_collision: true
+obstacles:
+  - id: table
+    type: aabb
+    pose:
+      xyz: [0.45, 0.10, 0.05]
+      rpy: [0.0, 0.0, 0.0]
+    size: [0.35, 0.40, 0.08]
+    enabled: true
+  - id: pillar
+    type: aabb
+    pose:
+      xyz: [0.28, -0.15, 0.35]
+      rpy: [0.0, 0.0, 0.0]
+    size: [0.10, 0.10, 0.40]
+    enabled: true

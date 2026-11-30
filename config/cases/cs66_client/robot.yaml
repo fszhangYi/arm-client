@@ -1,0 +1,48 @@
+# Client-owned CS66 pack (all meshes local). Name cs66_client only avoids colliding with
+# any server builtin id — do not rely on server /models/cs66.
+# Load: POST /api/runtime/load-case { "path": "<this dir>" }
+#   or: POST /api/runtime/profiles { "id": "cs66_client", "from_path": "<this robot.yaml>", ... }
+name: cs66_client
+source: mdh
+dh_convention: mdh
+dof: 6
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+q_min: [-6.33554518474, -6.33554518474, -6.33554518474, -6.33554518474, -6.33554518474, -6.33554518474]
+q_max: [6.33554518474, 6.33554518474, 6.33554518474, 6.33554518474, 6.33554518474, 6.33554518474]
+mdh:
+  alpha_rad: [0.0, 1.5708, 0.0, 0.0, 1.5708, -1.5708]
+  a_m: [0.0, 0.0, -0.427807, -0.391197, 0.0, 0.0]
+  d_m: [0.162458, 0.0, 0.0, 0.147834, 0.0958973, 0.094623]
+link_radius_approx: 0.06
+mesh_unit: m
+urdf_path: "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/cs66.urdf"
+urdf_link_names: [base_link, link1, link2, link3, link4, link5, link6]
+auto_load_collision_mesh: true
+fk_check_tolerance_m: 0.005
+notes: |
+  Client-shipped CS66 + EFG-C65 (fingers/tips). Absolute mesh/URDF paths only.
+  Alias id cs66_client avoids clashing with a server profile named elite_cs66.
+teach_pose1_xyz_m: [0.409165, 0.10309, 0.627906]
+teach_pose1_joint_deg: [174.316, -105.899, 106.028, -158.769, 267.136, 0.344]
+teach_pose8_joint_deg: [173.84, -114.826, 114.373, -86.466, 272.31, 0.349]
+start_q: [3.0423, -1.8483, 1.8505, -2.771, 4.6625, 0.006]
+goal_q: [3.034, -2.0041, 1.9962, -1.5091, 4.7527, 0.0061]
+tool:
+  enabled: true
+  name: efg_c65_client
+  type: aabb
+  use_mesh: true
+  pose:
+    xyz: [0.0157, -0.0080, 0.1838]
+    rpy: [0.0, 0.0, 0.0]
+  radius: 0.2034
+  size: [0.1215, 0.1060, 0.3735]
+  mesh_unit: m
+  mesh_paths:
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_base.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_left_finger_base.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_right_finger_base.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_left_fingertip.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_right_fingertip.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_camera_bracket.STL"
+    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_camera_clamp.STL"
