@@ -423,11 +423,14 @@
     const meta = (liveOptions && liveOptions.profile_meta) || [];
     if (meta.length) return meta;
     const ids = (liveOptions && liveOptions.profiles) || [];
-    const fallback = ids.length ? ids.map(String) : ["demo_6r", "elite_cs66"];
+    const fallback = ids.length
+      ? ids.map(String)
+      : ["demo_6r", "elite_cs66", "elite_ec616"];
     return fallback.map((id) => ({
       id: String(id),
       label: String(id),
-      builtin: id === "demo_6r" || id === "elite_cs66",
+      builtin:
+        id === "demo_6r" || id === "elite_cs66" || id === "elite_ec616",
       adapter_id: null,
       robot_ip: null,
       primary_port: null,
@@ -461,12 +464,14 @@
     const builtins = meta.filter((p) => !!p.builtin);
     const users = meta.filter((p) => !p.builtin);
     const ids = meta.map((p) => p.id);
-    if (!ids.includes("demo_6r") && !builtins.length) {
-      builtins.push({ id: "demo_6r", label: "demo_6r", builtin: true });
-    }
-    if (!ids.includes("elite_cs66") && !meta.some((p) => p.id === "elite_cs66")) {
-      builtins.push({ id: "elite_cs66", label: "elite_cs66", builtin: true });
-    }
+    const ensureBuiltin = (id) => {
+      if (!meta.some((p) => p.id === id) && !builtins.some((p) => p.id === id)) {
+        builtins.push({ id: id, label: id, builtin: true });
+      }
+    };
+    ensureBuiltin("demo_6r");
+    ensureBuiltin("elite_cs66");
+    ensureBuiltin("elite_ec616");
     sel.innerHTML = "";
     function fillGroup(label, list) {
       if (!list.length) return;
