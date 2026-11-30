@@ -45,6 +45,8 @@ PREREQS: dict[str, list[str]] = {
     "GET /api/plan/last/trajectory": ["POST /api/plan/run"],
     "GET /api/plan/last/trajectory/verify": ["POST /api/plan/run"],
     "POST /api/plan/last/trajectory/verify": ["POST /api/plan/run"],
+    "GET /api/plan/last/trajectory/executability": ["POST /api/plan/run"],
+    "POST /api/plan/last/trajectory/executability": ["POST /api/plan/run"],
     "POST /api/plan/export/json": ["POST /api/plan/run"],
     "POST /api/plan/export/png": ["POST /api/plan/run"],
     "POST /api/plan/compare": [
@@ -57,6 +59,10 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/plan/compare/select": ["POST /api/plan/compare"],
     "POST /api/execution/preview": ["POST /api/plan/run", "GET /api/execution/adapters"],
     "POST /api/execution/export": ["POST /api/plan/run", "GET /api/execution/adapters"],
+    "POST /api/execution/executability": [
+        "POST /api/plan/run",
+        "GET /api/execution/adapters",
+    ],
     "POST /api/execution/sessions/analyze": [
         "POST /api/plan/run",
         "GET /api/execution/adapters",

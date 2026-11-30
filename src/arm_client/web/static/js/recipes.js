@@ -110,6 +110,114 @@
         },
       ],
     },
+    {
+      id: "ec616_r3_exec",
+      title: "EC616 可执行性单测 (R3)",
+      summary:
+        "加载 elite_ec616 → 规划 → L1 可执行性 → L1+L2（ec616_tt）→ 收紧 v_lim 期望失败 → export require_executable。纯 Planner HTTP，不连臂。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          hint: "强制 elite_ec616",
+          kind: "openapi",
+          buildBody: function () {
+            return { id: "elite_ec616" };
+          },
+          after: function (ctx, data) {
+            const p = window.ArmClientRecipes.responseJson(data);
+            const profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "plan",
+          title: "② 规划路径",
+          op: "POST /api/plan/run",
+          hint: "成功后自动生成轨迹 + L1 可执行性",
+          kind: "openapi",
+          buildBody: function (ctx) {
+            return {
+              start: ctx.start_q || [
+                3.11804816198, -2.044827751637, 2.061949431599, -1.47262155637,
+                1.569749129244, -0.047088983219,
+              ],
+              goal: ctx.goal_q || [
+                3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541,
+                1.453126228625, -0.209177710852,
+              ],
+              params: {
+                algorithm: "bi_rrt",
+                seed: 7,
+                max_iterations: 8000,
+                timeout_s: 60,
+              },
+            };
+          },
+        },
+        {
+          id: "l1",
+          title: "③ L1 可执行性",
+          op: "POST /api/plan/last/trajectory/executability",
+          hint: "名义 vel/acc/jerk + 软限位",
+          kind: "openapi",
+          buildBody: function () {
+            return {};
+          },
+          after: function (ctx, data) {
+            ctx.l1 = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "l2",
+          title: "④ L1+L2（ec616_tt）",
+          op: "POST /api/execution/executability",
+          hint: "含 TT 重采样 Δq / 速率",
+          kind: "openapi",
+          buildBody: function () {
+            return { adapter_id: "ec616_tt", include_tt: true };
+          },
+          after: function (ctx, data) {
+            ctx.l2 = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "tight",
+          title: "⑤ 收紧 v_lim（期望失败）",
+          op: "POST /api/plan/last/trajectory/executability",
+          hint: "v_lim=1e-6 → VEL_LIMIT",
+          kind: "openapi",
+          buildBody: function () {
+            return { v_lim: 1e-6, tol_frac: 0 };
+          },
+          after: function (ctx, data) {
+            ctx.tight = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "export_gate",
+          title: "⑥ export 门闩",
+          op: "POST /api/execution/export",
+          hint: "require_executable=true；正常限幅应 200",
+          kind: "openapi",
+          buildBody: function () {
+            return {
+              adapter_id: "ec616_tt",
+              max_commands: 20000,
+              require_executable: true,
+            };
+          },
+          after: function (ctx, data) {
+            ctx.export = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
