@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261130r9" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261130r10" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -146,7 +146,7 @@
         </div>
 
         <div id="recipesMode" class="recipes-mode">
-          <p class="hint">推荐路径：R1 拉模式闭环 → R3 可执行性 → R4 HIL。逐步执行或一键跑完；每步可改参数。</p>
+          <p class="hint">推荐路径：R1 → R3 → R4 → R5（路径几何）。逐步或一键；每步可改参数。</p>
           <div class="recipe-toolbar">
             <label class="recipe-select-label">组合
               <select id="recipeSelect" title="功能组合"></select>
@@ -339,7 +339,7 @@
           </ol>
         </div>
       </div>
-      <p class="muted help-note">主路径是「功能组合」R1/R3/R4；「单接口」用于排障。案例包见 <code>config/cases/README.md</code>。</p>
+      <p class="muted help-note">主路径是「功能组合」R1/R3/R4/R5；「单接口」用于排障。案例包见 <code>config/cases/README.md</code>。</p>
       <div class="modal-actions">
         <button type="button" class="btn" id="btnHelpDemo">跑一遍演示</button>
         <span class="modal-spacer"></span>
@@ -348,10 +348,10 @@
     </div>
   </div>
 
-  <script src="/static/js/viz3d.js?v=20261130r9"></script>
-  <script src="/static/js/form_sync.js?v=20261130r9"></script>
-  <script src="/static/js/ux.js?v=20261130r9"></script>
-  <script src="/static/js/recipes.js?v=20261130r9"></script>
-  <script src="/static/js/app.js?v=20261130r9"></script>
+  <script src="/static/js/viz3d.js?v=20261130r10"></script>
+  <script src="/static/js/form_sync.js?v=20261130r10"></script>
+  <script src="/static/js/ux.js?v=20261130r10"></script>
+  <script src="/static/js/recipes.js?v=20261130r10"></script>
+  <script src="/static/js/app.js?v=20261130r10"></script>
 </body>
 </html>

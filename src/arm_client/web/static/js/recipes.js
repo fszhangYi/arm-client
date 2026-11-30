@@ -98,6 +98,7 @@
                 seed: 7,
                 max_iterations: 8000,
                 timeout_s: 60,
+                extra: { path_optimize: true, goal_bias: 0.25 },
               },
             };
           },
@@ -113,6 +114,12 @@
             { key: "params.seed", label: "seed", type: "number" },
             { key: "params.max_iterations", label: "max_iterations", type: "number" },
             { key: "params.timeout_s", label: "timeout_s", type: "number" },
+            {
+              key: "params.extra.path_optimize",
+              label: "R5 path_optimize",
+              type: "boolean",
+              hint: "定时前路径几何优化（短路/光滑/势场）",
+            },
           ],
         },
         {
@@ -223,6 +230,7 @@
                 seed: 7,
                 max_iterations: 8000,
                 timeout_s: 60,
+                extra: { path_optimize: true },
               },
             };
           },
@@ -233,6 +241,11 @@
             { key: "params.seed", label: "seed", type: "number" },
             { key: "params.max_iterations", label: "max_iterations", type: "number" },
             { key: "params.timeout_s", label: "timeout_s", type: "number" },
+            {
+              key: "params.extra.path_optimize",
+              label: "R5 path_optimize",
+              type: "boolean",
+            },
           ],
         },
         {
@@ -367,6 +380,7 @@
                 seed: ctx.hil_seed || 7,
                 max_iterations: 8000,
                 timeout_s: 60,
+                extra: { path_optimize: true },
               },
             };
           },
@@ -377,6 +391,11 @@
             { key: "params.seed", label: "seed", type: "number" },
             { key: "params.max_iterations", label: "max_iterations", type: "number" },
             { key: "params.timeout_s", label: "timeout_s", type: "number" },
+            {
+              key: "params.extra.path_optimize",
+              label: "R5 path_optimize",
+              type: "boolean",
+            },
           ],
         },
         {
@@ -600,6 +619,113 @@
         },
       ],
     },
+    {
+      id: "ec616_r5_path",
+      title: "EC616 路径几何优化 (R5)",
+      summary:
+        "规划时默认 path_optimize；再白盒调用 path-optimize 看长度/折角指标。改的是折线几何，不是再赋时。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [{ key: "id", label: "profile id", type: "string" }],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "plan_off",
+          title: "② 规划（关闭 R5）",
+          op: "POST /api/plan/run",
+          hint: "对照基线：path_optimize=false",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_START),
+              goal: ctx.goal_q || clone(EC616_GOAL),
+              params: {
+                algorithm: "bi_rrt",
+                seed: 7,
+                max_iterations: 8000,
+                timeout_s: 60,
+                extra: { path_optimize: false, shortcut_rounds: 48 },
+              },
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "params.seed", label: "seed", type: "number" },
+            {
+              key: "params.extra.path_optimize",
+              label: "path_optimize",
+              type: "boolean",
+            },
+            {
+              key: "params.extra.shortcut_rounds",
+              label: "shortcut_rounds",
+              type: "number",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.baseline = {
+              n: (p.metrics && p.metrics.n_waypoints) || (p.path && p.path.length),
+              length: p.metrics && p.metrics.path_length,
+              path: p.path,
+            };
+          },
+        },
+        {
+          id: "optimize",
+          title: "③ 白盒 path-optimize",
+          op: "POST /api/plan/path-optimize",
+          hint: "对最近路径做 R5；看 before/after 指标",
+          kind: "openapi",
+          defaults: {
+            regenerate_trajectory: true,
+            path_optimize: {
+              shortcut_rounds: 64,
+              smooth_passes: 4,
+              clearance_passes: 2,
+            },
+          },
+          fields: [
+            {
+              key: "regenerate_trajectory",
+              label: "regenerate_trajectory",
+              type: "boolean",
+            },
+            {
+              key: "path_optimize",
+              label: "path_optimize (dict)",
+              type: "json",
+            },
+            { key: "path", label: "path（可选覆盖）", type: "json" },
+          ],
+          after: function (ctx, data) {
+            ctx.r5 = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "report",
+          title: "④ 读取 R5 报告",
+          op: "GET /api/plan/last/path-optimize",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -608,6 +734,7 @@
       if (/_r1_/.test(r.id)) badge = "R1";
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
+      else if (/_r5_/.test(r.id)) badge = "R5";
       return {
         id: r.id,
         title: r.title,
