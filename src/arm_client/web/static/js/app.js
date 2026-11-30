@@ -20,6 +20,10 @@
   let recipeStepStatus = {};
   /** @type {Record<string, {title:string, ok:boolean, payload:any, call?:any}>} */
   let recipeResults = {};
+  /** User-edited step bodies: recipeId -> stepId -> object */
+  let recipeParamsStore = {};
+  /** recipeId -> stepId -> 'form'|'raw' */
+  let recipeParamMode = {};
   /** @type {string|null} */
   let selectedRecipeStep = null;
   let recipeRunning = false;
@@ -1608,16 +1612,339 @@
     renderRecipePanel();
   }
 
+  function recipeOpts() {
+    return {
+      base_url: target().base_url,
+      timeout_s: target().timeout_s,
+      live: !!($("recipeLive") && $("recipeLive").checked),
+      robot_ip: robotIpValue(),
+    };
+  }
+
+  function ensureRecipeParamBucket() {
+    const rid = recipeId || "default";
+    if (!recipeParamsStore[rid]) recipeParamsStore[rid] = {};
+    if (!recipeParamMode[rid]) recipeParamMode[rid] = {};
+    return rid;
+  }
+
+  function stripNullishDeep(obj) {
+    if (obj == null || typeof obj !== "object" || Array.isArray(obj)) return obj;
+    const out = {};
+    Object.keys(obj).forEach((k) => {
+      const v = obj[k];
+      if (v === null || v === undefined || v === "") return;
+      if (typeof v === "object" && !Array.isArray(v)) {
+        const nested = stripNullishDeep(v);
+        if (nested && Object.keys(nested).length) out[k] = nested;
+      } else out[k] = v;
+    });
+    return out;
+  }
+
+  function getStepParamObj(step) {
+    const rid = ensureRecipeParamBucket();
+    const opts = recipeOpts();
+    if (!Recipes || !Recipes.resolveParams) {
+      return step.defaults
+        ? typeof step.defaults === "function"
+          ? step.defaults(recipeCtx, opts)
+          : JSON.parse(JSON.stringify(step.defaults))
+        : {};
+    }
+    if (!recipeParamsStore[rid][step.id]) {
+      recipeParamsStore[rid][step.id] = Recipes.resolveParams(
+        step,
+        recipeCtx,
+        opts,
+        null
+      );
+    }
+    return recipeParamsStore[rid][step.id];
+  }
+
+  function setStepParamObj(stepId, obj) {
+    const rid = ensureRecipeParamBucket();
+    recipeParamsStore[rid][stepId] = obj;
+  }
+
+  /** Fresh defaults (ctx-aware) + non-nullish user edits → request body. */
+  function effectiveStepBody(step) {
+    const opts = recipeOpts();
+    const rid = ensureRecipeParamBucket();
+    const stored = recipeParamsStore[rid][step.id];
+    if (!Recipes || !Recipes.resolveParams) {
+      return stored || getStepParamObj(step);
+    }
+    return Recipes.resolveParams(
+      step,
+      recipeCtx,
+      opts,
+      stored ? stripNullishDeep(stored) : null
+    );
+  }
+
+  function refreshStepParamsFromDefaults(step) {
+    if (!Recipes || !Recipes.resolveParams) return;
+    const rid = ensureRecipeParamBucket();
+    recipeParamsStore[rid][step.id] = Recipes.resolveParams(
+      step,
+      recipeCtx,
+      recipeOpts(),
+      null
+    );
+  }
+
+  /** After a step fills ctx (commands etc.), refresh pending steps' editors. */
+  function refreshPendingStepParams() {
+    const recipe = currentRecipe();
+    if (!recipe || !Recipes || !Recipes.resolveParams) return;
+    const rid = ensureRecipeParamBucket();
+    (recipe.steps || []).forEach((step) => {
+      const st = recipeStepStatus[step.id];
+      if (st && (st.status === "passed" || st.status === "running")) return;
+      if (typeof step.defaults !== "function") return;
+      const prev = recipeParamsStore[rid][step.id];
+      recipeParamsStore[rid][step.id] = Recipes.resolveParams(
+        step,
+        recipeCtx,
+        recipeOpts(),
+        prev ? stripNullishDeep(prev) : null
+      );
+    });
+  }
+
+  function flushRecipeRawEditor(stepId) {
+    const ta = document.querySelector(
+      '.recipe-param-json[data-step-id="' + stepId + '"]'
+    );
+    if (!ta) return true;
+    const rawWrap = ta.closest(".recipe-param-raw");
+    if (rawWrap && rawWrap.hidden) return true;
+    try {
+      const parsed = JSON.parse(ta.value || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Root must be a JSON object");
+      }
+      setStepParamObj(stepId, parsed);
+      ta.classList.remove("is-bad");
+      return true;
+    } catch (err) {
+      ta.classList.add("is-bad");
+      toast("本步 Raw JSON 无效: " + (err.message || err), "err");
+      return false;
+    }
+  }
+
   function resetRecipeSteps() {
     recipeCtx = {};
     recipeStepStatus = {};
     recipeResults = {};
     selectedRecipeStep = null;
+    if (recipeId) {
+      recipeParamsStore[recipeId] = {};
+      recipeParamMode[recipeId] = {};
+    }
     renderRecipePanel();
     $("vizPane").innerHTML =
-      '<div class="muted">功能组合已重置。可逐步执行或一键跑完；完成后点步骤可查看该步可视化。</div>';
+      '<div class="muted">功能组合已重置。可逐步执行或一键跑完；每步参数可表单/Raw JSON 编辑。</div>';
     $("rawPane").textContent = "尚无结果。";
     setHealth("warn", "组合已重置");
+  }
+
+  function renderStepParamEditor(step, hostEl) {
+    const fields = step.fields || [];
+    const isGet = step.localMethod === "GET";
+    if (isGet && (!fields || !fields.length)) {
+      hostEl.innerHTML =
+        '<p class="muted recipe-param-empty">本步无请求体（GET）。</p>';
+      return;
+    }
+    const rid = ensureRecipeParamBucket();
+    const mode = recipeParamMode[rid][step.id] || "form";
+    let params = getStepParamObj(step);
+    const wrap = document.createElement("div");
+    wrap.className = "recipe-params";
+    wrap.dataset.stepId = step.id;
+    wrap.innerHTML = `
+      <div class="recipe-param-tabs">
+        <button type="button" class="tab compact ${
+          mode === "form" ? "active" : ""
+        }" data-rpm="form">表单</button>
+        <button type="button" class="tab compact ${
+          mode === "raw" ? "active" : ""
+        }" data-rpm="raw">Raw JSON</button>
+        <button type="button" class="btn ghost compact" data-rpm-reset title="恢复本步默认参数">恢复默认</button>
+      </div>
+      <div class="recipe-param-form" ${mode === "form" ? "" : "hidden"}></div>
+      <div class="recipe-param-raw" ${mode === "raw" ? "" : "hidden"}>
+        <textarea class="recipe-param-json" data-step-id="${escapeHtml(
+          step.id
+        )}" spellcheck="false" rows="8"></textarea>
+        <p class="muted recipe-param-hint">直接编辑本步请求 JSON；与表单双向同步。空值/null 在执行时回退到上下文默认（如 export 的 commands）。</p>
+      </div>`;
+    hostEl.appendChild(wrap);
+
+    const formHost = wrap.querySelector(".recipe-param-form");
+    const rawHost = wrap.querySelector(".recipe-param-raw");
+    const ta = wrap.querySelector(".recipe-param-json");
+
+    function syncRawFromObj() {
+      ta.value = JSON.stringify(params, null, 2);
+    }
+
+    function applyRawToObj() {
+      try {
+        const parsed = JSON.parse(ta.value || "{}");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Root must be a JSON object");
+        }
+        params = parsed;
+        setStepParamObj(step.id, params);
+        rebuildForm();
+        ta.classList.remove("is-bad");
+      } catch (err) {
+        ta.classList.add("is-bad");
+        toast("JSON 无效: " + (err.message || err), "err");
+      }
+    }
+
+    function rebuildForm() {
+      formHost.innerHTML = "";
+      if (!fields.length) {
+        formHost.innerHTML =
+          '<p class="muted">无表单字段定义，请用 Raw JSON 编辑完整请求体。</p>';
+        return;
+      }
+      fields.forEach((f) => {
+        const lab = document.createElement("label");
+        lab.className = "recipe-field";
+        const title = document.createElement("span");
+        title.className = "recipe-field-label";
+        title.textContent = f.label || f.key;
+        lab.appendChild(title);
+        const cur = Recipes.getByPath(params, f.key);
+        let input;
+        if (f.type === "boolean") {
+          input = document.createElement("input");
+          input.type = "checkbox";
+          input.checked = !!cur;
+          input.addEventListener("change", () => {
+            Recipes.setByPath(params, f.key, input.checked);
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
+        } else if (f.type === "select") {
+          input = document.createElement("select");
+          (f.options || []).forEach((opt) => {
+            const o = document.createElement("option");
+            o.value = opt;
+            o.textContent = opt;
+            if (String(cur) === String(opt)) o.selected = true;
+            input.appendChild(o);
+          });
+          if (cur != null && !(f.options || []).includes(String(cur))) {
+            const o = document.createElement("option");
+            o.value = String(cur);
+            o.textContent = String(cur);
+            o.selected = true;
+            input.appendChild(o);
+          }
+          input.addEventListener("change", () => {
+            Recipes.setByPath(params, f.key, input.value);
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
+        } else if (f.type === "json") {
+          input = document.createElement("textarea");
+          input.rows = 3;
+          input.spellcheck = false;
+          input.value =
+            cur === undefined ? "" : JSON.stringify(cur, null, 2);
+          input.addEventListener("change", () => {
+            const raw = input.value.trim();
+            if (!raw) {
+              Recipes.setByPath(params, f.key, null);
+            } else {
+              try {
+                Recipes.setByPath(params, f.key, JSON.parse(raw));
+                input.classList.remove("is-bad");
+              } catch (e) {
+                input.classList.add("is-bad");
+                toast(f.label + " JSON 无效", "err");
+                return;
+              }
+            }
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
+        } else if (f.type === "number") {
+          input = document.createElement("input");
+          input.type = "number";
+          input.step = "any";
+          input.value = cur == null || cur === "" ? "" : String(cur);
+          input.addEventListener("change", () => {
+            const v = input.value.trim();
+            if (v === "") Recipes.setByPath(params, f.key, null);
+            else Recipes.setByPath(params, f.key, Number(v));
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
+        } else {
+          input = document.createElement("input");
+          input.type = "text";
+          input.value = cur == null ? "" : String(cur);
+          input.addEventListener("change", () => {
+            Recipes.setByPath(params, f.key, input.value);
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
+        }
+        input.classList.add("recipe-field-input");
+        lab.appendChild(input);
+        if (f.hint) {
+          const h = document.createElement("span");
+          h.className = "muted recipe-field-hint";
+          h.textContent = f.hint;
+          lab.appendChild(h);
+        }
+        formHost.appendChild(lab);
+      });
+    }
+
+    wrap.querySelectorAll("[data-rpm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = btn.getAttribute("data-rpm");
+        if (m === "raw" && mode === "form") {
+          // flush form→raw already synced; just show
+        }
+        if (m === "form" && (recipeParamMode[rid][step.id] || "form") === "raw") {
+          applyRawToObj();
+        }
+        recipeParamMode[rid][step.id] = m;
+        formHost.hidden = m !== "form";
+        rawHost.hidden = m !== "raw";
+        wrap.querySelectorAll("[data-rpm]").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-rpm") === m);
+        });
+        if (m === "raw") syncRawFromObj();
+        else rebuildForm();
+      });
+    });
+    const resetBtn = wrap.querySelector("[data-rpm-reset]");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        refreshStepParamsFromDefaults(step);
+        params = getStepParamObj(step);
+        rebuildForm();
+        syncRawFromObj();
+        toast(step.title + " 参数已恢复默认", "ok");
+      });
+    }
+    ta.addEventListener("change", applyRawToObj);
+    ta.addEventListener("blur", applyRawToObj);
+    rebuildForm();
+    syncRawFromObj();
   }
 
   function renderRecipePanel() {
@@ -1663,6 +1990,12 @@
         <div class="recipe-step-hint">${escapeHtml(step.hint || step.op || step.localPath || "")}${
           step.op ? ` · <code>${escapeHtml(step.op)}</code>` : ""
         }</div>
+        <details class="recipe-param-details" ${
+          st.status === "idle" ? "open" : ""
+        }>
+          <summary>参数设置（表单 / Raw JSON）</summary>
+          <div class="recipe-param-host"></div>
+        </details>
         <div class="row recipe-step-actions">
           <button type="button" class="btn compact" data-recipe-step="${escapeHtml(
             step.id
@@ -1672,6 +2005,8 @@
           )}" ${hasResult ? "" : "disabled"}>查看结果</button>
         </div>`;
       host.appendChild(row);
+      const paramHost = row.querySelector(".recipe-param-host");
+      if (paramHost) renderStepParamEditor(step, paramHost);
       const btn = row.querySelector("[data-recipe-step]");
       if (btn) {
         btn.disabled = busy;
@@ -1788,7 +2123,8 @@
   }
 
   async function runRecipeOpenapiStep(step) {
-    const body = step.buildBody ? step.buildBody(recipeCtx) : {};
+    const body = effectiveStepBody(step);
+    setStepParamObj(step.id, body);
     const payload = {
       ...target(),
       op: step.op,
@@ -1834,28 +2170,15 @@
   }
 
   async function runRecipeLocalStep(step) {
-    const opts = {
-      base_url: target().base_url,
-      timeout_s: target().timeout_s,
-      live: !!($("recipeLive") && $("recipeLive").checked),
-      robot_ip: robotIpValue(),
-    };
-    if (opts.live && !opts.robot_ip) {
-      throw new Error("真机执行请先填写控箱 IP（不写死实验室地址）");
+    const opts = recipeOpts();
+    const body = effectiveStepBody(step);
+    setStepParamObj(step.id, body);
+    if (body.dry_run === false && !(body.robot_ip || opts.robot_ip)) {
+      throw new Error("真机执行请先填写控箱 IP（表单 robot_ip 或顶栏）");
     }
-    const body = step.buildLocal
-      ? step.buildLocal(recipeCtx, opts)
-      : {
-          base_url: opts.base_url,
-          timeout_s: opts.timeout_s,
-          dry_run: !opts.live,
-          robot_ip: opts.robot_ip || null,
-        };
+    if (!body.robot_ip && opts.robot_ip) body.robot_ip = opts.robot_ip;
     const method = step.localMethod || "POST";
-    const url =
-      method === "GET"
-        ? step.localPath
-        : step.localPath;
+    const url = step.localPath;
     const r = await fetch(url, {
       method: method,
       headers:
@@ -1903,6 +2226,9 @@
     const step = (recipe.steps || []).find((s) => s.id === stepId);
     if (!step) return false;
 
+    if (!flushRecipeRawEditor(step.id)) {
+      return false;
+    }
     if (!opts.fromAll) setBusy(true);
     recipeStepStatus[step.id] = { status: "running" };
     renderRecipePanel();
@@ -1914,6 +2240,7 @@
       let data;
       if (step.kind === "local") data = await runRecipeLocalStep(step);
       else data = await runRecipeOpenapiStep(step);
+      refreshPendingStepParams();
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;
       const call = packed.call || null;

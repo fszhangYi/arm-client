@@ -1103,6 +1103,70 @@ input, select {
   box-shadow: inset 0 0 0 1px rgba(61, 214, 198, 0.55);
 }
 .recipe-step-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.recipe-param-details {
+  margin: 6px 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  padding: 4px 8px 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+.recipe-param-details > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+  padding: 4px 0;
+}
+.recipe-param-details[open] > summary { color: var(--text); margin-bottom: 6px; }
+.recipe-param-tabs {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;
+}
+.recipe-param-tabs .tab.compact {
+  padding: 3px 10px; font-size: 11.5px; border-radius: 6px;
+}
+.recipe-params .recipe-field {
+  display: flex; flex-direction: column; gap: 3px;
+  margin-bottom: 8px;
+}
+.recipe-params .recipe-field-label {
+  font-size: 11.5px; color: var(--text); font-weight: 550;
+}
+.recipe-params .recipe-field-hint { font-size: 10.5px; line-height: 1.3; }
+.recipe-params .recipe-field-input {
+  width: 100%; box-sizing: border-box;
+  font: inherit; font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(8, 12, 20, 0.55);
+  color: var(--text);
+}
+.recipe-params input.recipe-field-input[type="checkbox"] {
+  width: auto; align-self: flex-start;
+}
+.recipe-params textarea.recipe-field-input,
+.recipe-params .recipe-param-json {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.35;
+  min-height: 64px;
+  resize: vertical;
+}
+.recipe-params .recipe-param-json {
+  width: 100%; box-sizing: border-box;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(8, 12, 20, 0.55);
+  color: var(--text);
+  min-height: 140px;
+}
+.recipe-params .recipe-param-json.is-bad,
+.recipe-params .recipe-field-input.is-bad {
+  border-color: rgba(248, 113, 113, 0.7);
+}
+.recipe-param-hint { margin: 4px 0 0; font-size: 10.5px; }
+.recipe-param-empty { margin: 4px 0; font-size: 11.5px; }
 .recipe-run-overview {
   margin-bottom: 10px; padding: 10px 12px; border-radius: 10px;
   border: 1px solid var(--border); background: rgba(8, 12, 20, 0.28);

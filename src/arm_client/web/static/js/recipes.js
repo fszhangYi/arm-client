@@ -2,41 +2,81 @@
 (function (global) {
   "use strict";
 
-  /**
-   * @typedef {{
-   *   id: string,
-   *   title: string,
-   *   op?: string,
-   *   hint?: string,
-   *   kind?: 'openapi'|'local',
-   *   buildBody?: (ctx: any) => any,
-   *   localPath?: string,
-   *   buildLocal?: (ctx: any, opts: any) => any,
-   *   after?: (ctx: any, data: any) => void,
-   * }} RecipeStep
-   */
+  var EC616_START = [
+    3.11804816198, -2.044827751637, 2.061949431599, -1.47262155637,
+    1.569749129244, -0.047088983219,
+  ];
+  var EC616_GOAL = [
+    3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541,
+    1.453126228625, -0.209177710852,
+  ];
 
-  /** @type {Array<{id:string,title:string,summary:string,profileHint?:string,steps:RecipeStep[]}>} */
-  const RECIPES = [
+  function clone(v) {
+    return JSON.parse(JSON.stringify(v));
+  }
+
+  function isPlainObject(v) {
+    return v && typeof v === "object" && !Array.isArray(v);
+  }
+
+  function deepMerge(base, over) {
+    if (over == null) return clone(base);
+    if (!isPlainObject(base) || !isPlainObject(over)) return clone(over);
+    var out = clone(base);
+    Object.keys(over).forEach(function (k) {
+      if (isPlainObject(out[k]) && isPlainObject(over[k]))
+        out[k] = deepMerge(out[k], over[k]);
+      else out[k] = clone(over[k]);
+    });
+    return out;
+  }
+
+  function setByPath(obj, path, value) {
+    var parts = String(path).split(".");
+    var cur = obj;
+    for (var i = 0; i < parts.length - 1; i++) {
+      var p = parts[i];
+      if (!isPlainObject(cur[p])) cur[p] = {};
+      cur = cur[p];
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+
+  function getByPath(obj, path) {
+    var parts = String(path).split(".");
+    var cur = obj;
+    for (var i = 0; i < parts.length; i++) {
+      if (cur == null) return undefined;
+      cur = cur[parts[i]];
+    }
+    return cur;
+  }
+
+  /**
+   * Field: { key, label, type: string|number|boolean|json|select, options?, hint? }
+   * defaults: object | (ctx, opts) => object
+   */
+  var RECIPES = [
     {
       id: "ec616_r1_pull",
       title: "EC616 拉模式闭环 (R1)",
       summary:
-        "加载 elite_ec616 → 规划 → 导出 ec616_tt → 本机 TT 执行（默认 dry_run，含 R2 安全门闩）→ analyze。可逐步/一键；连接旁可软件急停。",
+        "加载 elite_ec616 → 规划 → 导出 ec616_tt → 本机 TT 执行（默认 dry_run，含 R2 安全门闩）→ analyze。每步参数可表单/Raw JSON 编辑。",
       profileHint: "elite_ec616",
       steps: [
         {
           id: "load",
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
-          hint: "强制 elite_ec616",
+          hint: "Planner load-profile",
           kind: "openapi",
-          buildBody: function () {
-            return { id: "elite_ec616" };
-          },
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] },
+          ],
           after: function (ctx, data) {
-            const p = window.ArmClientRecipes.responseJson(data);
-            const profile = (p && p.profile) || p || {};
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
             if (Array.isArray(profile.start_q) && profile.start_q.length)
               ctx.start_q = profile.start_q;
             if (Array.isArray(profile.goal_q) && profile.goal_q.length)
@@ -47,18 +87,12 @@
           id: "plan",
           title: "② 规划路径",
           op: "POST /api/plan/run",
-          hint: "用构型起终点 + bi_rrt",
+          hint: "起终点与规划参数均可改",
           kind: "openapi",
-          buildBody: function (ctx) {
+          defaults: function (ctx) {
             return {
-              start: ctx.start_q || [
-                3.11804816198, -2.044827751637, 2.061949431599, -1.47262155637,
-                1.569749129244, -0.047088983219,
-              ],
-              goal: ctx.goal_q || [
-                3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541,
-                1.453126228625, -0.209177710852,
-              ],
+              start: ctx.start_q || clone(EC616_START),
+              goal: ctx.goal_q || clone(EC616_GOAL),
               params: {
                 algorithm: "bi_rrt",
                 seed: 7,
@@ -67,18 +101,45 @@
               },
             };
           },
+          fields: [
+            { key: "start", label: "起点 start (rad×6)", type: "json" },
+            { key: "goal", label: "终点 goal (rad×6)", type: "json" },
+            {
+              key: "params.algorithm",
+              label: "算法",
+              type: "select",
+              options: ["bi_rrt", "rrt", "rrt_star", "informed_rrt_star", "prm", "apf", "apf_rrt", "astar"],
+            },
+            { key: "params.seed", label: "seed", type: "number" },
+            { key: "params.max_iterations", label: "max_iterations", type: "number" },
+            { key: "params.timeout_s", label: "timeout_s", type: "number" },
+          ],
         },
         {
           id: "export",
           title: "③ 导出 EC 契约",
           op: "POST /api/execution/export",
-          hint: "adapter_id=ec616_tt（非 writeServoj）",
+          hint: "adapter / TT 参数",
           kind: "openapi",
-          buildBody: function () {
-            return { adapter_id: "ec616_tt", max_commands: 20000 };
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: false,
           },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "adapter_id",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            { key: "max_commands", label: "max_commands", type: "number" },
+            { key: "tt_t", label: "tt_t (s，可选)", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg（可选）", type: "number" },
+            { key: "require_executable", label: "require_executable", type: "boolean" },
+          ],
           after: function (ctx, data) {
-            const p = window.ArmClientRecipes.responseJson(data) || {};
+            var p = window.ArmClientRecipes.responseJson(data) || {};
             ctx.commands = p.commands || [];
             ctx.nominal = p.nominal || [];
             ctx.export = p;
@@ -89,20 +150,33 @@
           title: "④ 执行 + 评分",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "本机 elite.EC 方言；勾选「真机」才 dry_run=false",
-          buildLocal: function (ctx, opts) {
-            const body = {
+          hint: "commands 默认取自 export；可在 Raw 覆盖",
+          defaults: function (ctx, opts) {
+            var body = {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
               dry_run: !opts.live,
               analyze: true,
               adapter_id: "ec616_tt",
+              e_max_deg: 3,
+              fault_debounce: 3,
+              monitor_stale_s: 0.5,
               commands: ctx.commands || null,
             };
-            const ip = opts.robot_ip || "";
-            if (ip) body.robot_ip = ip;
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
             return body;
           },
+          fields: [
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "analyze", label: "analyze", type: "boolean" },
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "robot_ip", label: "robot_ip", type: "string" },
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "fault_debounce", label: "fault_debounce", type: "number" },
+            { key: "monitor_stale_s", label: "monitor_stale_s", type: "number" },
+            { key: "timeout_s", label: "timeout_s", type: "number" },
+            { key: "commands", label: "commands（可 Raw 编辑）", type: "json" },
+          ],
           after: function (ctx, data) {
             ctx.pull = data;
             ctx.report = data && data.report;
@@ -114,21 +188,21 @@
       id: "ec616_r3_exec",
       title: "EC616 可执行性单测 (R3)",
       summary:
-        "加载 elite_ec616 → 规划 → L1 可执行性 → L1+L2（ec616_tt）→ 收紧 v_lim 期望失败 → export require_executable。纯 Planner HTTP，不连臂。",
+        "规划 → L1/L2 可执行性 → 收紧限幅 → export 门闩。每步参数可编辑。",
       profileHint: "elite_ec616",
       steps: [
         {
           id: "load",
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
-          hint: "强制 elite_ec616",
           kind: "openapi",
-          buildBody: function () {
-            return { id: "elite_ec616" };
-          },
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] },
+          ],
           after: function (ctx, data) {
-            const p = window.ArmClientRecipes.responseJson(data);
-            const profile = (p && p.profile) || p || {};
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
             if (Array.isArray(profile.start_q) && profile.start_q.length)
               ctx.start_q = profile.start_q;
             if (Array.isArray(profile.goal_q) && profile.goal_q.length)
@@ -139,18 +213,11 @@
           id: "plan",
           title: "② 规划路径",
           op: "POST /api/plan/run",
-          hint: "成功后自动生成轨迹 + L1 可执行性",
           kind: "openapi",
-          buildBody: function (ctx) {
+          defaults: function (ctx) {
             return {
-              start: ctx.start_q || [
-                3.11804816198, -2.044827751637, 2.061949431599, -1.47262155637,
-                1.569749129244, -0.047088983219,
-              ],
-              goal: ctx.goal_q || [
-                3.178000221786, -2.180509647687, 1.852195762094, -1.517022732541,
-                1.453126228625, -0.209177710852,
-              ],
+              start: ctx.start_q || clone(EC616_START),
+              goal: ctx.goal_q || clone(EC616_GOAL),
               params: {
                 algorithm: "bi_rrt",
                 seed: 7,
@@ -159,16 +226,28 @@
               },
             };
           },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "params.algorithm", label: "algorithm", type: "string" },
+            { key: "params.seed", label: "seed", type: "number" },
+            { key: "params.max_iterations", label: "max_iterations", type: "number" },
+            { key: "params.timeout_s", label: "timeout_s", type: "number" },
+          ],
         },
         {
           id: "l1",
           title: "③ L1 可执行性",
           op: "POST /api/plan/last/trajectory/executability",
-          hint: "名义 vel/acc/jerk + 软限位",
           kind: "openapi",
-          buildBody: function () {
-            return {};
-          },
+          defaults: { tol_frac: 0.02 },
+          fields: [
+            { key: "v_lim", label: "v_lim（可选）", type: "json" },
+            { key: "a_lim", label: "a_lim（可选）", type: "json" },
+            { key: "j_lim", label: "j_lim（可选）", type: "number" },
+            { key: "tol_frac", label: "tol_frac", type: "number" },
+            { key: "strict_jerk", label: "strict_jerk", type: "boolean" },
+          ],
           after: function (ctx, data) {
             ctx.l1 = window.ArmClientRecipes.responseJson(data) || data;
           },
@@ -177,11 +256,15 @@
           id: "l2",
           title: "④ L1+L2（ec616_tt）",
           op: "POST /api/execution/executability",
-          hint: "含 TT 重采样 Δq / 速率",
           kind: "openapi",
-          buildBody: function () {
-            return { adapter_id: "ec616_tt", include_tt: true };
-          },
+          defaults: { adapter_id: "ec616_tt", include_tt: true },
+          fields: [
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "include_tt", label: "include_tt", type: "boolean" },
+            { key: "tt_t", label: "tt_t", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
+          ],
           after: function (ctx, data) {
             ctx.l2 = window.ArmClientRecipes.responseJson(data) || data;
           },
@@ -190,11 +273,13 @@
           id: "tight",
           title: "⑤ 收紧 v_lim（期望失败）",
           op: "POST /api/plan/last/trajectory/executability",
-          hint: "v_lim=1e-6 → VEL_LIMIT",
           kind: "openapi",
-          buildBody: function () {
-            return { v_lim: 1e-6, tol_frac: 0 };
-          },
+          defaults: { v_lim: 1e-6, tol_frac: 0 },
+          fields: [
+            { key: "v_lim", label: "v_lim", type: "number" },
+            { key: "a_lim", label: "a_lim", type: "number" },
+            { key: "tol_frac", label: "tol_frac", type: "number" },
+          ],
           after: function (ctx, data) {
             ctx.tight = window.ArmClientRecipes.responseJson(data) || data;
           },
@@ -203,15 +288,19 @@
           id: "export_gate",
           title: "⑥ export 门闩",
           op: "POST /api/execution/export",
-          hint: "require_executable=true；正常限幅应 200",
           kind: "openapi",
-          buildBody: function () {
-            return {
-              adapter_id: "ec616_tt",
-              max_commands: 20000,
-              require_executable: true,
-            };
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: true,
           },
+          fields: [
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "max_commands", label: "max_commands", type: "number" },
+            { key: "require_executable", label: "require_executable", type: "boolean" },
+            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+          ],
           after: function (ctx, data) {
             ctx.export = window.ArmClientRecipes.responseJson(data) || data;
           },
@@ -222,18 +311,18 @@
       id: "ec616_r4_hil",
       title: "EC616 HIL 回归 (R4)",
       summary:
-        "逐步可见：取固定 scene → PUT 场景 → 规划 → 可执行性 → export → 各注入场景（本机判断 stop_reason）。hil-run 仅 CI 批跑，不在此组合。",
+        "白盒逐步：场景 → 规划 → 可执行性 → export → 注入拉流。每步参数表单/Raw JSON 可改。",
       profileHint: "elite_ec616",
       steps: [
         {
           id: "load",
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
-          hint: "Planner · elite_ec616",
           kind: "openapi",
-          buildBody: function () {
-            return { id: "elite_ec616" };
-          },
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] },
+          ],
         },
         {
           id: "hil_scene",
@@ -241,7 +330,8 @@
           kind: "local",
           localMethod: "GET",
           localPath: "/api/ec616/hil/scene",
-          hint: "客户端 · GET /api/ec616/hil/scene",
+          defaults: {},
+          fields: [],
           after: function (ctx, data) {
             ctx.scene = data.scene;
             ctx.start_q = data.start_q;
@@ -253,22 +343,25 @@
           id: "put_scene",
           title: "③ 写入场景",
           op: "PUT /api/scene",
-          hint: "Planner · 固定 r4_pedestal 障碍",
           kind: "openapi",
-          buildBody: function (ctx) {
-            return ctx.scene || { obstacles: [] };
+          defaults: function (ctx) {
+            return ctx.scene || { frame: "world", obstacles: [] };
           },
+          fields: [
+            { key: "collision_mode", label: "collision_mode", type: "select", options: ["mesh", "aabb", "sphere_approx"] },
+            { key: "check_self_collision", label: "check_self_collision", type: "boolean" },
+            { key: "obstacles", label: "obstacles", type: "json" },
+          ],
         },
         {
           id: "plan",
           title: "④ 规划（固定种子）",
           op: "POST /api/plan/run",
-          hint: "Planner · bi_rrt seed=7",
           kind: "openapi",
-          buildBody: function (ctx) {
+          defaults: function (ctx) {
             return {
-              start: ctx.start_q,
-              goal: ctx.goal_q,
+              start: ctx.start_q || clone(EC616_START),
+              goal: ctx.goal_q || clone(EC616_GOAL),
               params: {
                 algorithm: "bi_rrt",
                 seed: ctx.hil_seed || 7,
@@ -277,32 +370,48 @@
               },
             };
           },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "params.algorithm", label: "algorithm", type: "string" },
+            { key: "params.seed", label: "seed", type: "number" },
+            { key: "params.max_iterations", label: "max_iterations", type: "number" },
+            { key: "params.timeout_s", label: "timeout_s", type: "number" },
+          ],
         },
         {
           id: "executability",
           title: "⑤ 可执行性 L1+L2",
           op: "POST /api/execution/executability",
-          hint: "Planner · ec616_tt",
           kind: "openapi",
-          buildBody: function () {
-            return { adapter_id: "ec616_tt", include_tt: true };
-          },
+          defaults: { adapter_id: "ec616_tt", include_tt: true },
+          fields: [
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "include_tt", label: "include_tt", type: "boolean" },
+            { key: "tt_t", label: "tt_t", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
+          ],
         },
         {
           id: "export",
           title: "⑥ 导出 EC 契约",
           op: "POST /api/execution/export",
-          hint: "Planner · require_executable",
           kind: "openapi",
-          buildBody: function () {
-            return {
-              adapter_id: "ec616_tt",
-              max_commands: 20000,
-              require_executable: true,
-            };
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: true,
           },
+          fields: [
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "max_commands", label: "max_commands", type: "number" },
+            { key: "require_executable", label: "require_executable", type: "boolean" },
+            { key: "tt_t", label: "tt_t", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+          ],
           after: function (ctx, data) {
-            const p = window.ArmClientRecipes.responseJson(data) || {};
+            var p = window.ArmClientRecipes.responseJson(data) || {};
             ctx.commands = p.commands || [];
             ctx.nominal = p.nominal || [];
           },
@@ -312,10 +421,9 @@
           title: "⑦ happy 拉流",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "客户端判断 · 期望 DONE",
           expectStop: "DONE",
-          buildLocal: function (ctx, opts) {
-            const body = {
+          defaults: function (ctx, opts) {
+            var body = {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
               dry_run: !opts.live,
@@ -326,26 +434,52 @@
             if (opts.robot_ip) body.robot_ip = opts.robot_ip;
             return body;
           },
+          fields: [
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "analyze", label: "analyze", type: "boolean" },
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "fault_debounce", label: "fault_debounce", type: "number" },
+            { key: "robot_ip", label: "robot_ip", type: "string" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
         },
         {
           id: "exec_gate",
           title: "⑧ export 门闩（期望 409）",
           kind: "local",
           localPath: "/api/ec616/hil/export-gate",
-          hint: "客户端代调 Planner export · 收紧 TT 限幅",
-          buildLocal: function (_ctx, opts) {
-            return { base_url: opts.base_url, timeout_s: opts.timeout_s };
+          defaults: function (_ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              adapter_id: "ec616_tt",
+              stream_max_rad_s: 1e-9,
+              max_delta_deg: 0.0001,
+            };
           },
+          fields: [
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
+            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+          ],
         },
         {
           id: "mutate_max_delta",
           title: "⑨ 篡改命令 → MAX_DELTA",
           kind: "local",
           localPath: "/api/ec616/hil/mutate",
-          hint: "客户端 · 只改 commands，不下发",
-          buildLocal: function (ctx) {
+          defaults: function (ctx) {
             return { inject: "max_delta", commands: ctx.commands || [] };
           },
+          fields: [
+            {
+              key: "inject",
+              label: "inject",
+              type: "select",
+              options: ["max_delta", "soft_limit"],
+            },
+            { key: "commands", label: "commands", type: "json" },
+          ],
           after: function (ctx, data) {
             ctx.commands_max_delta = data.commands;
           },
@@ -355,9 +489,8 @@
           title: "⑩ 拉流（期望 MAX_DELTA）",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "客户端 SafetyGate 判定",
           expectStop: "MAX_DELTA",
-          buildLocal: function (ctx, opts) {
+          defaults: function (ctx, opts) {
             return {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
@@ -367,16 +500,29 @@
               commands: ctx.commands_max_delta || ctx.commands,
             };
           },
+          fields: [
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "analyze", label: "analyze", type: "boolean" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
         },
         {
           id: "mutate_soft",
           title: "⑪ 篡改命令 → SOFT_LIMIT",
           kind: "local",
           localPath: "/api/ec616/hil/mutate",
-          hint: "客户端 · 只改 commands",
-          buildLocal: function (ctx) {
+          defaults: function (ctx) {
             return { inject: "soft_limit", commands: ctx.commands || [] };
           },
+          fields: [
+            {
+              key: "inject",
+              label: "inject",
+              type: "select",
+              options: ["soft_limit", "max_delta"],
+            },
+            { key: "commands", label: "commands", type: "json" },
+          ],
           after: function (ctx, data) {
             ctx.commands_soft = data.commands;
           },
@@ -387,7 +533,7 @@
           kind: "local",
           localPath: "/api/ec616/pull-run",
           expectStop: "SOFT_LIMIT",
-          buildLocal: function (ctx, opts) {
+          defaults: function (ctx, opts) {
             return {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
@@ -397,15 +543,18 @@
               commands: ctx.commands_soft || ctx.commands,
             };
           },
+          fields: [
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
         },
         {
           id: "run_tracking",
           title: "⑬ 拉流（期望 TRACKING_LAG）",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "tracking_bias_rad + 紧 e_max · 客户端判定",
           expectStop: "TRACKING_LAG",
-          buildLocal: function (ctx, opts) {
+          defaults: function (ctx, opts) {
             return {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
@@ -418,15 +567,21 @@
               tracking_bias_rad: 0.08,
             };
           },
+          fields: [
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "fault_debounce", label: "fault_debounce", type: "number" },
+            { key: "tracking_bias_rad", label: "tracking_bias_rad", type: "number" },
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
         },
         {
           id: "run_estop",
           title: "⑭ 拉流（期望 ESTOP）",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "inject_estop_at_s · 客户端判定",
           expectStop: "ESTOP",
-          buildLocal: function (ctx, opts) {
+          defaults: function (ctx, opts) {
             return {
               base_url: opts.base_url,
               timeout_s: opts.timeout_s,
@@ -437,6 +592,11 @@
               inject_estop_at_s: 0.05,
             };
           },
+          fields: [
+            { key: "inject_estop_at_s", label: "inject_estop_at_s", type: "number" },
+            { key: "dry_run", label: "dry_run", type: "boolean" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
         },
       ],
     },
@@ -455,23 +615,56 @@
   }
 
   function getRecipe(id) {
-    return RECIPES.find(function (r) {
-      return r.id === id;
-    }) || null;
+    return (
+      RECIPES.find(function (r) {
+        return r.id === id;
+      }) || null
+    );
   }
 
-  /** Normalize /api/cases/run (or local) payload → planner response JSON. */
   function responseJson(data) {
     if (!data || typeof data !== "object") return null;
-    const call = data.result && data.result.call;
+    var call = data.result && data.result.call;
     if (call && call.response_json != null) return call.response_json;
     if (data.response_json != null) return data.response_json;
     return data;
+  }
+
+  function stepDefaults(step, ctx, opts) {
+    if (!step) return {};
+    if (typeof step.defaults === "function") {
+      try {
+        return clone(step.defaults(ctx || {}, opts || {}) || {});
+      } catch (e) {
+        return {};
+      }
+    }
+    if (step.defaults) return clone(step.defaults);
+    return {};
+  }
+
+  /** Merge defaults with user override; fill runtime opts for local calls. */
+  function resolveParams(step, ctx, opts, override) {
+    var base = stepDefaults(step, ctx, opts);
+    var merged = deepMerge(base, override || {});
+    if (step.kind === "local" && opts) {
+      if (merged.base_url == null) merged.base_url = opts.base_url;
+      if (merged.timeout_s == null) merged.timeout_s = opts.timeout_s;
+      if (merged.dry_run == null && opts.live != null) merged.dry_run = !opts.live;
+      if (!merged.robot_ip && opts.robot_ip) merged.robot_ip = opts.robot_ip;
+    }
+    return merged;
   }
 
   global.ArmClientRecipes = {
     listRecipes: listRecipes,
     getRecipe: getRecipe,
     responseJson: responseJson,
+    stepDefaults: stepDefaults,
+    resolveParams: resolveParams,
+    deepMerge: deepMerge,
+    setByPath: setByPath,
+    getByPath: getByPath,
+    clone: clone,
   };
 })(window);
