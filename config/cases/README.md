@@ -11,7 +11,7 @@
 ## 通用前置
 
 1. 启动 `arm` 服务：`http://127.0.0.1:7050`
-2. 案例内 `robot.yaml` 使用**绝对路径**指向本包 mesh（换机器需改路径或改用相对解析策略）
+2. 案例内 `robot.yaml` 使用**相对本包**的 `models/...` 路径（随仓克隆即可用；planner 加载时解析为绝对路径）
 3. 推荐：`POST /api/runtime/load-case` 或 `POST /api/runtime/profiles`（`from_path`）→ 规划 → `POST /api/plan/last/video`
 
 验收：`preview_fk` / 工具 `mesh_summary.urls` 应为 `/api/runtime/assets/...`，而不是服务端 `/models/cs66/...`（`cs66_client`）。

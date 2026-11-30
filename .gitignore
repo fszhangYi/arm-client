@@ -1,4 +1,4 @@
-﻿config/cases/**/models/
+﻿# Case packs ship URDF/STL under config/cases/*/models/ (tracked).
 tools/_probe_*.py
 tools/_run_*.py
 __pycache__/

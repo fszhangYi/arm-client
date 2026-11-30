@@ -1,4 +1,4 @@
-# Temporary Elite EC616 case pack — all mesh/URDF paths explicit (no server hardcode).
+# Temporary Elite EC616 case pack — all mesh/URDF paths relative to this case dir.
 # Load: POST /api/runtime/load-case { "path": "<this dir>" }
 # Server serves URDF/STL via GET /api/runtime/assets/{root_id}/...
 name: elite_ec616
@@ -17,12 +17,11 @@ dh:
   - { alpha: 0.0, a: 0.0, d: 0.109807, theta_offset: 0.0 }
 link_radius_approx: 0.05
 mesh_unit: m
-# Absolute URDF (case-local junction under models/ec616 also OK)
-urdf_path: "c:/Users/user/Desktop/arm-client/config/cases/elite_ec616/models/ec616/ec616.urdf"
+# Paths relative to this YAML (case dir); planner resolves against load-case root.
+urdf_path: "models/ec616/ec616.urdf"
 urdf_link_names: [base_link, Link1, Link2, Link3, Link4, Link5, Link6]
 auto_load_collision_mesh: true
 fk_check_tolerance_m: 0.005
-# GUI: absolute path → server registers session asset URL (not /models/ec616)
 viz:
   joint_names: [Joint1, Joint2, Joint3, Joint4, Joint5, Joint6]
   joint_offset_rad: [0.0, -1.5707963267948966, 0.0, -1.5707963267948966, 3.141592653589793, 0.0]
@@ -46,4 +45,4 @@ tool:
   size: [0.10, 0.10, 0.18]
   mesh_unit: m
   mesh_paths:
-    - "c:/Users/user/Desktop/arm-client/config/cases/elite_ec616/models/ec616/meshes/AG95.STL"
+    - "models/ec616/meshes/AG95.STL"

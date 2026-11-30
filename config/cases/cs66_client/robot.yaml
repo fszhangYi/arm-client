@@ -15,12 +15,12 @@ mdh:
   d_m: [0.162458, 0.0, 0.0, 0.147834, 0.0958973, 0.094623]
 link_radius_approx: 0.06
 mesh_unit: m
-urdf_path: "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/cs66.urdf"
+urdf_path: "models/cs66/cs66.urdf"
 urdf_link_names: [base_link, link1, link2, link3, link4, link5, link6]
 auto_load_collision_mesh: true
 fk_check_tolerance_m: 0.005
 notes: |
-  Client-shipped CS66 + EFG-C65 (fingers/tips). Absolute mesh/URDF paths only.
+  Client-shipped CS66 + EFG-C65 (fingers/tips). Paths relative to this case dir.
   Alias id cs66_client avoids clashing with a server profile named elite_cs66.
 teach_pose1_xyz_m: [0.409165, 0.10309, 0.627906]
 teach_pose1_joint_deg: [174.316, -105.899, 106.028, -158.769, 267.136, 0.344]
@@ -39,10 +39,10 @@ tool:
   size: [0.1215, 0.1060, 0.3735]
   mesh_unit: m
   mesh_paths:
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_base.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_left_finger_base.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_right_finger_base.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_left_fingertip.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_right_fingertip.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_camera_bracket.STL"
-    - "c:/Users/user/Desktop/arm-client/config/cases/cs66_client/models/cs66/meshes/efg_c65_camera_clamp.STL"
+    - "models/cs66/meshes/efg_c65_base.STL"
+    - "models/cs66/meshes/efg_c65_left_finger_base.STL"
+    - "models/cs66/meshes/efg_c65_right_finger_base.STL"
+    - "models/cs66/meshes/efg_c65_left_fingertip.STL"
+    - "models/cs66/meshes/efg_c65_right_fingertip.STL"
+    - "models/cs66/meshes/efg_c65_camera_bracket.STL"
+    - "models/cs66/meshes/efg_c65_camera_clamp.STL"
