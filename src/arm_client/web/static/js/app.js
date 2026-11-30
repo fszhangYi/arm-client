@@ -24,9 +24,12 @@
   let recipeParamsStore = {};
   /** recipeId -> stepId -> 'form'|'raw' */
   let recipeParamMode = {};
+  /** recipeId -> stepId -> details open */
+  let recipeParamOpen = {};
   /** @type {string|null} */
   let selectedRecipeStep = null;
   let recipeRunning = false;
+  let midTab = "recipes";
   let robotConnected = false;
   let jointPollTimer = null;
   let vizReady = false;
@@ -86,8 +89,44 @@
     Ux.savePrefs({
       baseUrl: $("baseUrl").value.trim(),
       profileId: $("profileId").value,
+      robotIp: robotIpValue(),
+      midTab: midTab,
     });
     if (Ux.syncTargetDocsLinks) Ux.syncTargetDocsLinks($("baseUrl").value.trim());
+  }
+
+  function syncRecipeLiveWarn() {
+    const warn = $("recipeLiveWarn");
+    const live = $("recipeLive") && $("recipeLive").checked;
+    if (warn) warn.hidden = !live;
+  }
+
+  function updateRecipeProgress() {
+    const recipe = currentRecipe();
+    const bar = $("recipeProgressBar");
+    const text = $("recipeProgressText");
+    if (!recipe) return;
+    const steps = recipe.steps || [];
+    const total = steps.length || 1;
+    let passed = 0;
+    let failed = 0;
+    let running = 0;
+    steps.forEach((s) => {
+      const st = (recipeStepStatus[s.id] || {}).status;
+      if (st === "passed") passed += 1;
+      else if (st === "failed") failed += 1;
+      else if (st === "running") running += 1;
+    });
+    const done = passed + failed;
+    if (bar) bar.style.width = Math.round((done / total) * 100) + "%";
+    if (text) {
+      if (running) text.textContent = "执行中 " + (passed + 1) + "/" + total;
+      else if (failed)
+        text.textContent = "失败于 " + failed + " 步 · 已通过 " + passed + "/" + total;
+      else if (passed === total) text.textContent = "全部通过 " + total + "/" + total;
+      else if (passed) text.textContent = "进度 " + passed + "/" + total;
+      else text.textContent = total + " 步 · 未开始";
+    }
   }
 
   function setBusy(on) {
@@ -508,7 +547,7 @@
     const sel = $("profileId");
     if (!sel) return;
     const meta = profileMetaList();
-    const keep = preferred || sel.value || "demo_6r";
+    const keep = preferred || sel.value || "elite_ec616";
     const builtins = meta.filter((p) => !!p.builtin);
     const users = meta.filter((p) => !p.builtin);
     const ids = meta.map((p) => p.id);
@@ -1258,12 +1297,18 @@
       else if (d.base_url) $("baseUrl").value = d.base_url;
       if (prefs.profileId) $("profileId").value = prefs.profileId;
       else if (d.profile_id) $("profileId").value = d.profile_id;
+      else if ($("profileId") && !$("profileId").value)
+        $("profileId").value = "elite_ec616";
+      if (prefs.robotIp && $("robotIp")) $("robotIp").value = prefs.robotIp;
       if (d.timeout_s) $("timeoutS").value = d.timeout_s;
       if (typeof d.include_shutdown === "boolean")
         $("includeShutdown").checked = d.include_shutdown;
       $("targetPill").textContent = `目标 ${$("baseUrl").value || ""}`;
+      setMidTab(prefs.midTab === "apis" ? "apis" : "recipes");
       persistTargetPrefs();
-    } catch (_) {}
+    } catch (_) {
+      setMidTab("recipes");
+    }
   }
 
   async function loadCases() {
@@ -1580,15 +1625,20 @@
   }
 
   function setMidTab(name) {
+    midTab = name === "apis" ? "apis" : "recipes";
     document.querySelectorAll(".mid-tabs .tab").forEach((t) => {
-      t.classList.toggle("active", t.dataset.midTab === name);
+      t.classList.toggle("active", t.dataset.midTab === midTab);
     });
-    if ($("apisMode")) $("apisMode").classList.toggle("hidden", name !== "apis");
+    if ($("apisMode")) $("apisMode").classList.toggle("hidden", midTab !== "apis");
     if ($("recipesMode"))
-      $("recipesMode").classList.toggle("hidden", name !== "recipes");
-    if (name === "recipes") {
-      wf({ test: true }, "④ 功能组合：逐步点或一键跑完");
+      $("recipesMode").classList.toggle("hidden", midTab !== "recipes");
+    persistTargetPrefs();
+    if (midTab === "recipes") {
+      wf({ test: true }, "④ 功能组合：R1→R3→R4 · 逐步或一键");
       renderRecipePanel();
+      syncRecipeLiveWarn();
+    } else {
+      wf({ test: true }, "④ 单接口调试 · 需要时回功能组合做验收");
     }
   }
 
@@ -1602,14 +1652,58 @@
     if (!sel || !Recipes || !Recipes.listRecipes) return;
     const items = Recipes.listRecipes();
     sel.innerHTML = items
-      .map(
-        (r) =>
-          `<option value="${escapeHtml(r.id)}">${escapeHtml(r.title)}</option>`
-      )
+      .map((r) => {
+        const badge = r.badge ? "[" + r.badge + "] " : "";
+        const n = r.n_steps != null ? " · " + r.n_steps + " 步" : "";
+        return (
+          `<option value="${escapeHtml(r.id)}">${escapeHtml(
+            badge + r.title + n
+          )}</option>`
+        );
+      })
       .join("");
     if (!recipeId && items[0]) recipeId = items[0].id;
     if (recipeId) sel.value = recipeId;
     renderRecipePanel();
+    syncRecipeLiveWarn();
+  }
+
+  async function preflightRecipeRun(recipe) {
+    const issues = [];
+    const base = target().base_url;
+    if (!base) issues.push("未填写 Planner Base URL");
+    try {
+      const r = await fetch("/api/proxy-target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(target()),
+      });
+      if (!r.ok) issues.push("无法同步目标地址到本机代理");
+    } catch (_) {
+      issues.push("本机控制台代理不可达");
+    }
+    if (!cases || !cases.length) {
+      issues.push("尚未加载接口清单（请先点「加载清单」）");
+    }
+    const live = $("recipeLive") && $("recipeLive").checked;
+    if (live && !robotIpValue()) {
+      issues.push("已勾选真机执行，但未填写控箱 IP");
+    }
+    if (recipe && recipe.profileHint && $("profileId")) {
+      const cur = $("profileId").value;
+      if (cur && cur !== recipe.profileHint) {
+        issues.push(
+          "当前构型为 " + cur + "，本组合建议 " + recipe.profileHint + "（将自动切换）"
+        );
+      }
+    }
+    const blocking = issues.filter((x) => !/建议/.test(x) && !/将自动切换/.test(x));
+    if (blocking.length) {
+      toast(blocking[0], "err");
+      return false;
+    }
+    if (issues.length) toast(issues[0], "warn");
+    return true;
   }
 
   function recipeOpts() {
@@ -1625,7 +1719,17 @@
     const rid = recipeId || "default";
     if (!recipeParamsStore[rid]) recipeParamsStore[rid] = {};
     if (!recipeParamMode[rid]) recipeParamMode[rid] = {};
+    if (!recipeParamOpen[rid]) recipeParamOpen[rid] = {};
     return rid;
+  }
+
+  function nextActionableStepId(recipe) {
+    const steps = (recipe && recipe.steps) || [];
+    for (let i = 0; i < steps.length; i++) {
+      const st = (recipeStepStatus[steps[i].id] || {}).status || "idle";
+      if (st === "idle" || st === "failed" || st === "running") return steps[i].id;
+    }
+    return steps.length ? steps[steps.length - 1].id : null;
   }
 
   function stripNullishDeep(obj) {
@@ -1744,12 +1848,43 @@
     if (recipeId) {
       recipeParamsStore[recipeId] = {};
       recipeParamMode[recipeId] = {};
+      recipeParamOpen[recipeId] = {};
     }
     renderRecipePanel();
     $("vizPane").innerHTML =
-      '<div class="muted">功能组合已重置。可逐步执行或一键跑完；每步参数可表单/Raw JSON 编辑。</div>';
+      '<div class="empty-state"><div class="empty-title">功能组合已重置</div><p class="empty-desc">逐步执行或一键跑完；展开步骤可改表单 / Raw JSON。</p></div>';
     $("rawPane").textContent = "尚无结果。";
     setHealth("warn", "组合已重置");
+  }
+
+  function patchRecipeStepStatus() {
+    const host = $("recipeSteps");
+    if (!host) return false;
+    let any = false;
+    host.querySelectorAll(".recipe-step[data-step-id]").forEach((row) => {
+      const id = row.getAttribute("data-step-id");
+      const st = recipeStepStatus[id] || { status: "idle" };
+      any = true;
+      row.classList.toggle("is-done", st.status === "passed");
+      row.classList.toggle("is-fail", st.status === "failed");
+      row.classList.toggle("is-run", st.status === "running");
+      row.classList.toggle("is-selected", selectedRecipeStep === id);
+      const statusEl = row.querySelector(".recipe-step-status");
+      if (statusEl) {
+        statusEl.textContent =
+          st.status === "passed"
+            ? "通过"
+            : st.status === "failed"
+              ? "失败"
+              : st.status === "running"
+                ? "执行中…"
+                : "待执行";
+      }
+      const viewBtn = row.querySelector("[data-recipe-view]");
+      if (viewBtn) viewBtn.disabled = !recipeResults[id];
+    });
+    updateRecipeProgress();
+    return any;
   }
 
   function renderStepParamEditor(step, hostEl) {
@@ -1947,11 +2082,16 @@
     syncRawFromObj();
   }
 
-  function renderRecipePanel() {
+  function renderRecipePanel(opts) {
+    opts = opts || {};
     const recipe = currentRecipe();
     const sum = $("recipeSummary");
     const host = $("recipeSteps");
     if (!recipe || !host) return;
+    if (opts.soft && host.querySelector(".recipe-step[data-step-id]")) {
+      patchRecipeStepStatus();
+      return;
+    }
     if (sum) sum.textContent = recipe.summary || "";
     if (recipe.profileHint && $("profileId") && $("profileId").value !== recipe.profileHint) {
       const opt = Array.from($("profileId").options || []).find(
@@ -1963,11 +2103,19 @@
         updateProfileAdapterHint();
       }
     }
+    const rid = ensureRecipeParamBucket();
+    const nextId = nextActionableStepId(recipe);
+    const scrollTop = host.scrollTop;
     host.innerHTML = "";
     (recipe.steps || []).forEach((step) => {
       const st = recipeStepStatus[step.id] || { status: "idle" };
       const hasResult = !!recipeResults[step.id];
+      const openPref = recipeParamOpen[rid][step.id];
+      const shouldOpen =
+        openPref === true ||
+        (openPref == null && step.id === nextId && st.status !== "passed");
       const row = document.createElement("div");
+      row.dataset.stepId = step.id;
       row.className =
         "recipe-step" +
         (st.status === "passed" ? " is-done" : "") +
@@ -1990,9 +2138,7 @@
         <div class="recipe-step-hint">${escapeHtml(step.hint || step.op || step.localPath || "")}${
           step.op ? ` · <code>${escapeHtml(step.op)}</code>` : ""
         }</div>
-        <details class="recipe-param-details" ${
-          st.status === "idle" ? "open" : ""
-        }>
+        <details class="recipe-param-details" ${shouldOpen ? "open" : ""}>
           <summary>参数设置（表单 / Raw JSON）</summary>
           <div class="recipe-param-host"></div>
         </details>
@@ -2005,6 +2151,12 @@
           )}" ${hasResult ? "" : "disabled"}>查看结果</button>
         </div>`;
       host.appendChild(row);
+      const details = row.querySelector(".recipe-param-details");
+      if (details) {
+        details.addEventListener("toggle", () => {
+          recipeParamOpen[rid][step.id] = details.open;
+        });
+      }
       const paramHost = row.querySelector(".recipe-param-host");
       if (paramHost) renderStepParamEditor(step, paramHost);
       const btn = row.querySelector("[data-recipe-step]");
@@ -2017,6 +2169,8 @@
         viewBtn.addEventListener("click", () => selectRecipeStepResult(step.id));
       }
     });
+    host.scrollTop = scrollTop;
+    updateRecipeProgress();
   }
 
   function recipeStepPayload(step, data) {
@@ -2231,7 +2385,7 @@
     }
     if (!opts.fromAll) setBusy(true);
     recipeStepStatus[step.id] = { status: "running" };
-    renderRecipePanel();
+    renderRecipePanel({ soft: true });
     setHealth("warn", step.title + "…");
     if (Ux && Ux.setTaskProgress)
       Ux.setTaskProgress(true, "功能组合 · " + step.title, opts.progress || 0.1);
@@ -2306,12 +2460,14 @@
     if (busy || recipeRunning) return;
     const recipe = currentRecipe();
     if (!recipe) return;
+    if (!(await preflightRecipeRun(recipe))) return;
     recipeRunning = true;
     setBusy(true);
     recipeCtx = {};
     recipeStepStatus = {};
     recipeResults = {};
     selectedRecipeStep = null;
+    if (recipeId) recipeParamOpen[recipeId] = {};
     renderRecipePanel();
     setHealth("warn", "功能组合一键执行…");
     if (Ux && Ux.setTaskProgress)
@@ -2766,14 +2922,25 @@
           loadCases: loadCases,
           runSelected: runSelected,
           selectOp: selectCase,
+          setMidTab: setMidTab,
         });
       },
     });
   }
 
+  $("recipeLive") &&
+    $("recipeLive").addEventListener("change", () => {
+      syncRecipeLiveWarn();
+    });
+  $("robotIp") &&
+    $("robotIp").addEventListener("change", () => {
+      persistTargetPrefs();
+    });
+
   initRecipeSelect();
   initCanvas();
   refreshRobotStatus();
+  setMidTab("recipes");
 
   loadDefaults()
     .then(loadCases)

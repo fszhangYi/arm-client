@@ -94,6 +94,22 @@ html, body {
   font-size: 11.5px;
   line-height: 1.35;
 }
+.panel-block {
+  margin: 0 0 12px;
+  padding: 10px 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.panel-block-title {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.panel-block .row { margin-top: 6px; }
 .topbar-actions { display: flex; gap: 8px; align-items: center; }
 .icon {
   width: 18px; height: 18px; vertical-align: -4px;
@@ -1079,6 +1095,39 @@ input, select {
   background: rgba(61, 214, 198, 0.1);
 }
 .recipes-mode { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1 1 auto; }
+.recipe-toolbar {
+  display: flex; flex-direction: column; gap: 8px;
+}
+.recipe-select-label { margin: 0; }
+.recipe-progress {
+  display: flex; align-items: center; gap: 10px;
+}
+.recipe-progress-track {
+  flex: 1 1 auto; height: 6px; border-radius: 999px;
+  background: rgba(8, 12, 20, 0.55); overflow: hidden;
+  border: 1px solid var(--border);
+}
+.recipe-progress-bar {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, rgba(61, 214, 198, 0.85), rgba(74, 222, 128, 0.85));
+  transition: width 0.25s ease;
+}
+#recipeProgressText { flex: 0 0 auto; font-size: 11.5px; white-space: nowrap; }
+.recipe-live-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.recipe-run-row {
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .recipe-summary { margin: 0; font-size: 12px; line-height: 1.4; }
 .recipe-steps {
   flex: 1 1 auto; min-height: 0; overflow: auto;

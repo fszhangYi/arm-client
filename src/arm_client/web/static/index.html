@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Arm Client · API 验证控制台</title>
+  <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261130r8" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261130r9" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -18,7 +18,7 @@
         <img class="icon-lg" src="/static/icons/brand.png" alt="" />
         <div class="brand-text">
           <span class="brand-name">Arm Client</span>
-          <span class="brand-tag">目标 API 验证控制台 · 对接 Planner</span>
+          <span class="brand-tag">EC616 功能验收 · 对接 Planner</span>
         </div>
       </div>
       <div class="topbar-actions">
@@ -45,98 +45,133 @@
         <li class="workflow-step" data-step="report"><span class="wf-num">5</span><span class="wf-label">报告</span></li>
       </ol>
       <div class="workflow-right">
-        <p id="workflowHint" class="workflow-hint muted">确认目标地址后点「加载清单」；也可点「演示」慢速巡览。</p>
+        <p id="workflowHint" class="workflow-hint muted">确认 Planner 地址 → 加载清单 → 用「功能组合」做 EC616 验收（也可单接口调试）。</p>
       </div>
     </nav>
 
     <main class="layout">
       <section class="panel" id="targetPanel">
-        <h2><img class="icon" src="/static/icons/adapter.png" alt="" />目标服务</h2>
-        <p class="hint">点选中间 API 看说明；POST/PUT 用表单（与原始 JSON 双向同步）。</p>
-        <label>服务地址 Base URL
-          <input id="baseUrl" type="text" value="http://127.0.0.1:7050" spellcheck="false" />
-        </label>
-        <label>构型 Profile
-          <select id="profileId" title="内置 / 用户构型（加载清单后分组）">
-            <optgroup label="内置构型">
-              <option value="demo_6r">demo_6r</option>
-              <option value="elite_cs66">elite_cs66</option>
-              <option value="elite_ec616">elite_ec616</option>
-            </optgroup>
-          </select>
-        </label>
-        <p id="profileAdapterHint" class="muted profile-adapter-hint" hidden></p>
-        <label>机械臂 IP
-          <input id="robotIp" type="text" placeholder="控箱地址，例如 192.168.1.10" spellcheck="false" autocomplete="off" />
-        </label>
-        <div class="row">
-          <button id="btnRobotConnect" class="btn primary" type="button" title="连接并监视关节角（不使能）">连接</button>
-          <button id="btnRobotDisconnect" class="btn ghost compact" type="button" hidden>断开</button>
-          <button id="btnRobotArm" class="btn compact" type="button" hidden title="使能 + TT_init（写轨迹前必点）">Arm</button>
-          <button id="btnRobotDisarm" class="btn ghost compact" type="button" hidden title="卸使能 / stop">Disarm</button>
-          <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
-          <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <span id="robotLinkPill" class="pill warn">未连接</span>
-          <span id="robotPhasePill" class="pill">phase IDLE</span>
-        </div>
-        <details class="adv" id="robotSafetyPanel">
-          <summary>R2 安全参数</summary>
-          <label>重连次数 reconnect_max
-            <input id="reconnectMax" type="number" min="0" max="10" step="1" value="2" />
+        <h2><img class="icon" src="/static/icons/adapter.png" alt="" />连接与构型</h2>
+        <p class="hint">先连 Planner，再跑中间「功能组合」；单接口调试切到「单接口」页。</p>
+        <div class="panel-block">
+          <div class="panel-block-title">Planner</div>
+          <label>服务地址 Base URL
+            <input id="baseUrl" type="text" value="http://127.0.0.1:7050" spellcheck="false" />
           </label>
-          <label>监视超时 monitor_stale_s
-            <input id="monitorStaleS" type="number" min="0.05" max="5" step="0.05" value="0.5" />
+          <label>构型 Profile
+            <select id="profileId" title="内置 / 用户构型（加载清单后分组）">
+              <optgroup label="内置构型">
+                <option value="elite_ec616" selected>elite_ec616</option>
+                <option value="elite_cs66">elite_cs66</option>
+                <option value="demo_6r">demo_6r</option>
+              </optgroup>
+            </select>
           </label>
-          <p class="muted" style="margin:4px 0 0;font-size:11.5px">软限位默认取 EC616 <code>q_min/q_max</code>（见 <code>ec616_safety.py</code>）；可用 API <code>/api/robot/safety-config</code> 覆盖。</p>
+          <p id="profileAdapterHint" class="muted profile-adapter-hint" hidden></p>
           <div class="row">
-            <button id="btnRobotSafetyApply" class="btn compact" type="button">应用</button>
+            <button id="btnLoad" class="btn primary" type="button">
+              <img class="icon" src="/static/icons/refresh.png" alt="" /> 加载清单
+            </button>
+            <button id="btnPrepare" class="btn" type="button">
+              <img class="icon" src="/static/icons/adapter.png" alt="" /> 准备工作区
+            </button>
+            <button id="btnSkipPrepare" class="btn ghost compact" type="button" title="标记准备步完成并进入测试">跳过</button>
           </div>
+        </div>
+        <div class="panel-block">
+          <div class="panel-block-title">机械臂（可选）</div>
+          <label>控箱 IP
+            <input id="robotIp" type="text" placeholder="例如 192.168.1.10（真机 / 监视）" spellcheck="false" autocomplete="off" />
+          </label>
+          <div class="row">
+            <button id="btnRobotConnect" class="btn" type="button" title="连接并监视关节角（不使能）">连接</button>
+            <button id="btnRobotDisconnect" class="btn ghost compact" type="button" hidden>断开</button>
+            <button id="btnRobotArm" class="btn compact" type="button" hidden title="使能 + TT_init（写轨迹前必点）">Arm</button>
+            <button id="btnRobotDisarm" class="btn ghost compact" type="button" hidden title="卸使能 / stop">Disarm</button>
+            <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
+            <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <span id="robotLinkPill" class="pill warn">未连接</span>
+            <span id="robotPhasePill" class="pill">phase IDLE</span>
+          </div>
+          <details class="adv" id="robotSafetyPanel">
+            <summary>R2 安全参数</summary>
+            <label>重连次数 reconnect_max
+              <input id="reconnectMax" type="number" min="0" max="10" step="1" value="2" />
+            </label>
+            <label>监视超时 monitor_stale_s
+              <input id="monitorStaleS" type="number" min="0.05" max="5" step="0.05" value="0.5" />
+            </label>
+            <p class="muted" style="margin:4px 0 0;font-size:11.5px">软限位默认取 EC616 <code>q_min/q_max</code>；可用 <code>/api/robot/safety-config</code> 覆盖。</p>
+            <div class="row">
+              <button id="btnRobotSafetyApply" class="btn compact" type="button">应用</button>
+            </div>
+          </details>
+        </div>
+        <details class="adv" id="apiBatchPanel">
+          <summary>单接口回归 / 高级</summary>
+          <label>超时 Timeout (s)
+            <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
+          </label>
+          <label class="check"><input id="autoPrereq" type="checkbox" checked /> 单测自动补前置</label>
+          <label class="check"><input id="includeShutdown" type="checkbox" /> 允许 shutdown</label>
+          <div class="row">
+            <button id="btnRunAll" class="btn" type="button">
+              <img class="icon" src="/static/icons/run.png" alt="" /> 全部单测
+            </button>
+            <button id="btnCancelRunAll" class="btn danger compact" type="button" hidden title="协作取消：当前步骤结束后停止">
+              <img class="icon" src="/static/icons/cancel.png" alt="" /> 取消
+            </button>
+          </div>
+          <div class="summary-grid" style="margin-top:10px">
+            <div class="metric"><div class="k">接口数</div><div id="mTotal" class="v">—</div></div>
+            <div class="metric"><div class="k">已测</div><div id="mTested" class="v">—</div></div>
+            <div class="metric"><div class="k">通过</div><div id="mPass" class="v">—</div></div>
+            <div class="metric"><div class="k">失败</div><div id="mFail" class="v">—</div></div>
+          </div>
+          <p class="muted cases-link">案例包：<code>config/cases/</code></p>
         </details>
-        <label>超时 Timeout (s)
-          <input id="timeoutS" type="number" min="5" max="600" step="1" value="120" />
-        </label>
-        <label class="check"><input id="autoPrereq" type="checkbox" checked /> 单测自动补前置</label>
-        <label class="check"><input id="includeShutdown" type="checkbox" /> 允许 shutdown</label>
-        <div class="row">
-          <button id="btnLoad" class="btn" type="button">
-            <img class="icon" src="/static/icons/refresh.png" alt="" /> 加载清单
-          </button>
-          <button id="btnPrepare" class="btn" type="button">
-            <img class="icon" src="/static/icons/adapter.png" alt="" /> 准备工作区
-          </button>
-        </div>
-        <div class="row">
-          <button id="btnSkipPrepare" class="btn ghost compact" type="button" title="标记准备步完成并进入测试">跳过准备</button>
-          <button id="btnRunAll" class="btn primary" type="button">
-            <img class="icon" src="/static/icons/run.png" alt="" /> 全部单测
-          </button>
-          <button id="btnCancelRunAll" class="btn danger compact" type="button" hidden title="协作取消：当前步骤结束后停止">
-            <img class="icon" src="/static/icons/cancel.png" alt="" /> 取消
-          </button>
-        </div>
         <div id="taskProgress" class="task-progress" hidden>
           <div class="task-progress-track"><div id="taskProgressBar" class="task-progress-bar"></div></div>
           <div class="muted" id="taskProgressLabel">处理中…</div>
         </div>
-        <div class="summary-grid" style="margin-top:12px">
-          <div class="metric"><div class="k">接口数</div><div id="mTotal" class="v">—</div></div>
-          <div class="metric"><div class="k">已测</div><div id="mTested" class="v">—</div></div>
-          <div class="metric"><div class="k">通过</div><div id="mPass" class="v">—</div></div>
-          <div class="metric"><div class="k">失败</div><div id="mFail" class="v">—</div></div>
-        </div>
-        <p class="muted cases-link">客户端案例包：<code>config/cases/</code>（见仓库 README）</p>
       </section>
 
       <section class="panel grow" id="apisPanel">
-        <h2><img class="icon" src="/static/icons/verify.png" alt="" />接口 / 功能组合</h2>
+        <h2><img class="icon" src="/static/icons/verify.png" alt="" />验收工作区</h2>
         <div class="mid-tabs" role="tablist" aria-label="中间栏模式">
-          <button type="button" class="tab active" data-mid-tab="apis" id="tabApis">单接口</button>
-          <button type="button" class="tab" data-mid-tab="recipes" id="tabRecipes">功能组合</button>
+          <button type="button" class="tab active" data-mid-tab="recipes" id="tabRecipes">功能组合</button>
+          <button type="button" class="tab" data-mid-tab="apis" id="tabApis">单接口</button>
         </div>
 
-        <div id="apisMode">
+        <div id="recipesMode" class="recipes-mode">
+          <p class="hint">推荐路径：R1 拉模式闭环 → R3 可执行性 → R4 HIL。逐步执行或一键跑完；每步可改参数。</p>
+          <div class="recipe-toolbar">
+            <label class="recipe-select-label">组合
+              <select id="recipeSelect" title="功能组合"></select>
+            </label>
+            <div id="recipeProgress" class="recipe-progress" aria-live="polite">
+              <div class="recipe-progress-track"><div id="recipeProgressBar" class="recipe-progress-bar"></div></div>
+              <span id="recipeProgressText" class="muted">未开始</span>
+            </div>
+          </div>
+          <p id="recipeSummary" class="muted recipe-summary"></p>
+          <div id="recipeLiveWarn" class="recipe-live-warn" hidden>
+            已勾选真机执行：请确认左侧控箱 IP，且已连接 / Arm；默认仍建议先 dry_run。
+          </div>
+          <div class="row recipe-run-row">
+            <label class="check"><input id="recipeLive" type="checkbox" /> 真机执行</label>
+            <button id="btnRecipeRunAll" class="btn primary" type="button">
+              <img class="icon" src="/static/icons/run.png" alt="" /> 一键跑完
+            </button>
+            <button id="btnRecipeReset" class="btn ghost compact" type="button">重置</button>
+          </div>
+          <div id="recipeSteps" class="recipe-steps"></div>
+        </div>
+
+        <div id="apisMode" class="hidden">
+          <p class="hint">按 OpenAPI 逐条调试；表单与原始 JSON 双向同步。</p>
           <div class="list-toolbar">
             <input id="apiFilter" type="search" placeholder="搜索 method / path / 说明" aria-label="搜索接口" />
             <select id="apiGroupFilter" title="按分组筛选">
@@ -146,27 +181,10 @@
           </div>
           <div id="caseList" class="case-list"></div>
         </div>
-
-        <div id="recipesMode" class="recipes-mode hidden">
-          <p class="hint">把多个 API 串成功能验收：可逐步点「执行本步」，或「一键跑完」。</p>
-          <label>组合
-            <select id="recipeSelect" title="功能组合"></select>
-          </label>
-          <p id="recipeSummary" class="muted recipe-summary"></p>
-          <p class="muted recipe-summary">真机 IP 与左侧「机械臂 IP」共用；连接后画布同步实测关节角。</p>
-          <label class="check"><input id="recipeLive" type="checkbox" /> 真机执行（关闭=dry_run，需 elirobots）</label>
-          <div class="row">
-            <button id="btnRecipeRunAll" class="btn primary" type="button">
-              <img class="icon" src="/static/icons/run.png" alt="" /> 一键跑完
-            </button>
-            <button id="btnRecipeReset" class="btn ghost compact" type="button">重置步骤</button>
-          </div>
-          <div id="recipeSteps" class="recipe-steps"></div>
-        </div>
       </section>
 
       <section class="panel grow detail-panel" id="detailPanel">
-        <h2><img class="icon" src="/static/icons/metrics.png" alt="" />三维画布 / 说明 / 结果</h2>
+        <h2><img class="icon" src="/static/icons/metrics.png" alt="" />画布与结果</h2>
 
         <div class="viz-stage" id="vizStage">
           <div id="vizHost" class="viz-host" aria-label="Three.js workspace"></div>
@@ -239,7 +257,7 @@
         <span class="footer-sep muted">·</span>
         <a id="footerDocs" href="http://127.0.0.1:7050/docs" target="_blank" rel="noopener">目标 OpenAPI</a>
         <span class="footer-sep muted">·</span>
-        <span class="muted">本机验证 · 非实机</span>
+        <span class="muted">本机控制台 · 真机可选</span>
       </div>
       <div class="footer-right">
         <span id="footerIp" class="mono" title="本控制台监听">IP —</span>
@@ -313,15 +331,15 @@
         <div class="help-block">
           <div class="subhead">推荐流程（五步）</div>
           <ol class="help-list numbered">
-            <li>连接：确认 Base URL（先开 Planner :7050）</li>
-            <li>清单：加载 OpenAPI 接口列表</li>
+            <li>连接：确认 Planner Base URL（:7050）与构型 elite_ec616</li>
+            <li>清单：点「加载清单」</li>
             <li>准备：可选「准备工作区」或跳过</li>
-            <li>测试：单接口「单测」/「全部单测」，或中间栏「功能组合」逐步/一键</li>
-            <li>报告：看可视化 / 覆盖与失败项</li>
+            <li>测试：功能组合（R1→R3→R4）逐步/一键；需要时再切单接口</li>
+            <li>报告：画布 + 结果可视化 / 原始 JSON</li>
           </ol>
         </div>
       </div>
-      <p class="muted help-note">功能组合含 EC616 拉模式闭环（R1）。案例包见 <code>config/cases/README.md</code>。</p>
+      <p class="muted help-note">主路径是「功能组合」R1/R3/R4；「单接口」用于排障。案例包见 <code>config/cases/README.md</code>。</p>
       <div class="modal-actions">
         <button type="button" class="btn" id="btnHelpDemo">跑一遍演示</button>
         <span class="modal-spacer"></span>
@@ -330,10 +348,10 @@
     </div>
   </div>
 
-  <script src="/static/js/viz3d.js?v=20261130r8"></script>
-  <script src="/static/js/form_sync.js?v=20261130r8"></script>
-  <script src="/static/js/ux.js?v=20261130r8"></script>
-  <script src="/static/js/recipes.js?v=20261130r8"></script>
-  <script src="/static/js/app.js?v=20261130r8"></script>
+  <script src="/static/js/viz3d.js?v=20261130r9"></script>
+  <script src="/static/js/form_sync.js?v=20261130r9"></script>
+  <script src="/static/js/ux.js?v=20261130r9"></script>
+  <script src="/static/js/recipes.js?v=20261130r9"></script>
+  <script src="/static/js/app.js?v=20261130r9"></script>
 </body>
 </html>

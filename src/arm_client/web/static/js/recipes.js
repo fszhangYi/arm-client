@@ -604,12 +604,17 @@
 
   function listRecipes() {
     return RECIPES.map(function (r) {
+      var badge = "";
+      if (/_r1_/.test(r.id)) badge = "R1";
+      else if (/_r3_/.test(r.id)) badge = "R3";
+      else if (/_r4_/.test(r.id)) badge = "R4";
       return {
         id: r.id,
         title: r.title,
         summary: r.summary,
         profileHint: r.profileHint,
         n_steps: r.steps.length,
+        badge: badge,
       };
     });
   }

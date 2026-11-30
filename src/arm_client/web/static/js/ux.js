@@ -15,26 +15,26 @@
   };
 
   const ACCEPT_ITEMS = [
-    { id: "connect", title: "目标可连接", desc: "Base URL 指向已启动的 Arm Planner" },
+    { id: "connect", title: "Planner 可连接", desc: "Base URL 指向已启动的 Arm Planner" },
     { id: "catalog", title: "清单已加载", desc: "OpenAPI 接口列表可浏览" },
     { id: "prepare", title: "工作区准备或跳过", desc: "准备工作区成功，或明确跳过" },
-    { id: "test", title: "至少一次单测", desc: "单测或全部单测产生结果" },
-    { id: "report", title: "报告可解读", desc: "可视化 / 覆盖信息可读" },
+    { id: "test", title: "至少一次功能验收", desc: "功能组合（推荐）或单接口单测产生结果" },
+    { id: "report", title: "报告可解读", desc: "画布 / 结果可视化可读" },
     { id: "shutdown_safe", title: "shutdown 默认拦截", desc: "未勾选「允许 shutdown」时破坏性接口被拦" },
   ];
 
   const COACH_STEPS = [
     {
       title: "欢迎使用 Arm Client",
-      body: "这是对 Arm Planner（默认 :7050）的本机 API 验证控制台：加载清单、单测、全量回归，不替代规划工作台。",
+      body: "面向 EC616 的本机验收控制台：连上 Planner 后，优先用「功能组合」跑 R1/R3/R4；「单接口」留给排障。",
     },
     {
-      title: "先加载清单",
-      body: "确认左侧服务地址后点「加载清单」。中间会出现全部 OpenAPI 操作；点选后右侧可看说明并「单测」。",
+      title: "加载清单，再跑组合",
+      body: "左侧确认 Base URL 与 elite_ec616，点「加载清单」。中间默认是功能组合：可逐步执行，也可一键跑完；每步参数可表单或 Raw JSON 改。",
     },
     {
-      title: "演示与验收",
-      body: "顶栏「演示」会慢速框出各设置区；「验收」可勾交付项。需要时打开「目标 API」查看 Swagger。",
+      title: "真机与帮助",
+      body: "真机请填控箱 IP 并连接；默认 dry_run 更安全。顶栏「演示 / 验收 / ?」可随时回看流程。",
     },
   ];
 
@@ -521,7 +521,10 @@
     tickFooterClock();
     setInterval(tickFooterClock, 1000);
     refreshFooterMeta();
-    setWorkflowSteps({}, "确认目标地址后点「加载清单」；也可点「演示」慢速巡览。");
+    setWorkflowSteps(
+      {},
+      "确认 Planner 地址 → 加载清单 → 功能组合验收（R1→R3→R4）。"
+    );
   }
 
   async function runGuidedDemo(api) {
@@ -538,20 +541,20 @@
 
     const steps = [
       {
-        title: "五步验证路径",
-        body: "顶栏步骤：连接 → 清单 → 准备 → 测试 → 报告。Client 测的是目标 Planner 的 HTTP API，不是三维规划本身。",
+        title: "五步验收路径",
+        body: "连接 → 清单 → 准备 → 测试 → 报告。产品主路径是功能组合（EC616 R1/R3/R4），单接口用于排障。",
         selector: ".workflow-steps",
         wf: "connect",
       },
       {
-        title: "① 目标服务",
-        body: "填写 Base URL（默认 7050）与构型。请先启动 Arm Planner。单测可自动补前置；shutdown 默认不开。",
+        title: "① 连接 Planner",
+        body: "填写 Base URL（默认 :7050）与 elite_ec616。真机再填控箱 IP。请先启动 Arm Planner。",
         selector: "#targetPanel",
         wf: "connect",
       },
       {
         title: "② 加载清单",
-        body: "下一步会真正拉取 OpenAPI 清单。稍等即可，不必催。",
+        body: "拉取 OpenAPI 清单，供功能组合与单接口共用。",
         selector: "#btnLoad",
         wf: "catalog",
         busy: true,
@@ -561,33 +564,37 @@
         },
       },
       {
-        title: "接口列表",
-        body: "中间按分组列出全部操作。可用搜索、分组筛选或「仅失败」。点一行看右侧说明。",
-        selector: "#apisPanel",
+        title: "功能组合（主路径）",
+        body: "默认停在「功能组合」：选 R1/R3/R4，逐步执行或一键跑完；每步可改参数。需要时可切「单接口」。",
+        selector: "#recipesMode",
         wf: "catalog",
+        run: async function () {
+          if (api && api.setMidTab) api.setMidTab("recipes");
+        },
       },
       {
         title: "③ 准备（可选）",
-        body: "「准备工作区」会重置上下文并跑一组前置。演示里可跳过，直接单测。",
+        body: "「准备工作区」会重置上下文并跑前置。演示里跳过，直接看单接口兜底能力。",
         selector: "#btnPrepare",
         wf: "prepare",
         run: async function () {
-          setWorkflowSteps({ prepare: true }, "④ 演示跳过准备 · 继续看单测");
+          setWorkflowSteps({ prepare: true }, "④ 演示跳过准备 · 看单接口排障");
           markAccept("prepare", true);
         },
       },
       {
-        title: "④ 选接口并说明",
-        body: "演示会选中 GET /api/health（安全只读）。右侧是说明与请求区。",
+        title: "单接口排障",
+        body: "演示选中 GET /api/health（只读）。右侧为说明与请求区。",
         selector: "#detailPanel",
         wf: "test",
         run: async function () {
+          if (api && api.setMidTab) api.setMidTab("apis");
           if (api && api.selectOp) await api.selectOp("GET /api/health");
         },
       },
       {
         title: "运行单测",
-        body: "对当前接口发一次请求。成功后左侧状态变 OK，结果在可视化页。",
+        body: "对当前接口发一次请求。成功后状态变 OK，结果在右侧可视化。",
         selector: "#btnTest",
         wf: "test",
         busy: true,
@@ -598,7 +605,7 @@
       },
       {
         title: "⑤ 报告与验收",
-        body: "可视化 / 原始 JSON 看结果。「全部单测」可回归；「验收」勾交付项。案例包见 config/cases。",
+        body: "画布 / 结果可视化看输出；顶栏「验收」勾交付项。日常请回到功能组合做 EC616 回归。",
         selector: "#vizPane",
         wf: "report",
         nextLabel: "完成",
