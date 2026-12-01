@@ -27,6 +27,8 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/model/preview_fk": ["GET /api/model"],
     "POST /api/model/fk": ["GET /api/model"],
     "POST /api/model/ik": ["POST /api/model/fk"],
+    "POST /api/model/path_fk": ["GET /api/model"],
+    "POST /api/model/joint_convert": ["GET /api/model"],
     "PUT /api/scene": ["GET /api/scene"],
     "PUT /api/plan/defaults": ["GET /api/plan/defaults"],
     "PUT /api/plan/trajectory/defaults": ["GET /api/plan/trajectory/defaults"],
@@ -49,6 +51,12 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/plan/last/trajectory/executability": ["POST /api/plan/run"],
     "POST /api/plan/export/json": ["POST /api/plan/run"],
     "POST /api/plan/export/png": ["POST /api/plan/run"],
+    "POST /api/plan/optimize-compare": [
+        "POST /api/runtime/load-profile",
+        "GET /api/model",
+        "GET /api/plan/algorithms",
+    ],
+    "GET /api/plan/last/optimize-compare": ["POST /api/plan/optimize-compare"],
     "POST /api/plan/compare": [
         "POST /api/runtime/load-profile",
         "GET /api/model",
@@ -78,6 +86,10 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/execution/play": ["POST /api/plan/run", "GET /api/execution/adapters"],
     "GET /api/execution/stream": ["POST /api/execution/play"],
     "POST /api/execution/stop": ["POST /api/execution/play"],
+    "GET /api/r8/actions": [],
+    "GET /api/r8/status": [],
+    "POST /api/r8/preview": ["GET /api/r8/actions"],
+    "POST /api/r8/run": ["GET /api/r8/status"],
 }
 
 
@@ -512,6 +524,9 @@ def prepare_workspace(
         "GET /api/execution/adapters",
         "POST /api/plan/run",
         "GET /api/plan/last/trajectory",
+        "POST /api/model/joint_convert",
+        "GET /api/r8/actions",
+        "GET /api/r8/status",
     ]
     results = []
     for op in chain:

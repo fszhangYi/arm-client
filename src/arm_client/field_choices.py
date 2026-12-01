@@ -31,6 +31,16 @@ STATIC_CHOICES: dict[str, list[str]] = {
         "COMPLETED",
         "FAULT",
     ],
+    "action": [
+        "launch",
+        "stop",
+        "plan",
+        "compare",
+        "sync",
+        "status",
+        "pull_path",
+    ],
+    "direction": ["machine_to_urdf", "urdf_to_machine"],
 }
 
 # Joint / cartesian vector field names → fixed-length number arrays in the form
@@ -58,7 +68,7 @@ _UNIT_TOKENS = frozenset(
 )
 
 # Profile id choices — only when the field is clearly a profile selector
-_PROFILE_IDS = ["demo_6r", "elite_cs66"]
+_PROFILE_IDS = ["elite_ec616", "demo_6r", "elite_cs66"]
 
 _POSE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -110,6 +120,98 @@ KNOWN_REQUEST_SCHEMAS: dict[str, dict[str, Any]] = {
                 "enum": ["python", "native"],
                 "default": "python",
                 "x-choices": ["python", "native"],
+            }
+        },
+    },
+    "POST /api/r8/preview": {
+        "type": "object",
+        "title": "R8Body",
+        "required": ["action"],
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "launch",
+                    "stop",
+                    "plan",
+                    "compare",
+                    "sync",
+                    "status",
+                    "pull_path",
+                ],
+                "default": "status",
+                "description": "R8 枚举动作",
+            },
+            "planning_time": {"type": "number", "default": 10.0},
+            "use_rviz": {"type": "boolean", "default": False},
+            "force_relaunch": {"type": "boolean", "default": False},
+            "sync_scene": {"type": "boolean", "default": True},
+            "start": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "machine 关节角 rad",
+            },
+            "goal": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "machine 关节角 rad",
+            },
+        },
+    },
+    "POST /api/r8/run": {
+        "type": "object",
+        "title": "R8Body",
+        "required": ["action"],
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "launch",
+                    "stop",
+                    "plan",
+                    "compare",
+                    "sync",
+                    "status",
+                    "pull_path",
+                ],
+                "default": "status",
+            },
+            "planning_time": {"type": "number", "default": 10.0},
+            "use_rviz": {"type": "boolean", "default": False},
+            "force_relaunch": {"type": "boolean", "default": False},
+            "sync_scene": {"type": "boolean", "default": True},
+            "start": {"type": "array", "items": {"type": "number"}},
+            "goal": {"type": "array", "items": {"type": "number"}},
+        },
+    },
+    "POST /api/model/joint_convert": {
+        "type": "object",
+        "title": "JointConvertBody",
+        "required": ["direction"],
+        "properties": {
+            "direction": {
+                "type": "string",
+                "enum": ["machine_to_urdf", "urdf_to_machine"],
+                "default": "machine_to_urdf",
+            },
+            "q": {"type": "array", "items": {"type": "number"}},
+            "path": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "number"}},
+            },
+            "joint_offset_rad": {"type": "array", "items": {"type": "number"}},
+            "joint_signs": {"type": "array", "items": {"type": "number"}},
+        },
+    },
+    "POST /api/model/path_fk": {
+        "type": "object",
+        "title": "PathFkBody",
+        "required": ["path"],
+        "properties": {
+            "path": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "array", "items": {"type": "number"}},
             }
         },
     },

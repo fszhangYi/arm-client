@@ -450,6 +450,7 @@ def build_suite(
             body=lambda c: {
                 "start": _start_q(c),
                 "goal": _goal_q(c),
+                "store": True,
                 "params": {
                     "algorithm": _pick_algo(c),
                     "seed": 42,
@@ -471,6 +472,40 @@ def build_suite(
                 else "plan/run non-json"
             ),
             after=lambda r, c: c.update(plan=r.response_json, plan_ok=_plan_succeeded(r)),
+        ),
+        Step(
+            id="model.path_fk",
+            title="POST /api/model/path_fk",
+            method="POST",
+            path="/api/model/path_fk",
+            openapi_op="POST /api/model/path_fk",
+            group="model",
+            body=lambda c: {
+                "path": [
+                    _start_q(c),
+                    _goal_q(c),
+                ]
+            },
+            check=lambda r, c: None
+            if isinstance(r.response_json, dict)
+            and r.response_json.get("ok")
+            and isinstance(r.response_json.get("ee"), list)
+            else "path_fk missing ee",
+            after=lambda r, c: c.update(path_fk=r.response_json),
+        ),
+        Step(
+            id="model.joint_convert",
+            title="POST /api/model/joint_convert",
+            method="POST",
+            path="/api/model/joint_convert",
+            openapi_op="POST /api/model/joint_convert",
+            group="model",
+            body=lambda c: {
+                "direction": "machine_to_urdf",
+                "q": _start_q(c),
+            },
+            check=lambda r, c: _check_joint_convert(r, c),
+            after=lambda r, c: c.update(joint_convert=r.response_json),
         ),
         Step(
             id="plan.last",
@@ -815,6 +850,94 @@ def build_suite(
         ]
     )
 
+    # --- R8 MoveIt (safe smoke; ROS-heavy actions optional) ---
+    steps.extend(
+        [
+            Step(
+                id="r8.actions",
+                title="GET /api/r8/actions",
+                method="GET",
+                path="/api/r8/actions",
+                openapi_op="GET /api/r8/actions",
+                group="r8",
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict)
+                and isinstance(r.response_json.get("actions"), list)
+                and "pull_path" in (r.response_json.get("actions") or [])
+                else "r8/actions missing pull_path",
+                after=lambda r, c: c.update(r8_actions=r.response_json),
+            ),
+            Step(
+                id="r8.status",
+                title="GET /api/r8/status",
+                method="GET",
+                path="/api/r8/status",
+                openapi_op="GET /api/r8/status",
+                group="r8",
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict) and r.response_json.get("ok")
+                else "r8/status.ok != true",
+                after=lambda r, c: c.update(r8_status=r.response_json),
+            ),
+            Step(
+                id="r8.preview_status",
+                title="POST /api/r8/preview (action=status)",
+                method="POST",
+                path="/api/r8/preview",
+                openapi_op="POST /api/r8/preview",
+                group="r8",
+                body=lambda c: _r8_body(c, action="status"),
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict)
+                and (r.response_json.get("command") or r.response_json.get("ok"))
+                else "r8/preview missing command",
+            ),
+            Step(
+                id="r8.run_status",
+                title="POST /api/r8/run (action=status，无 ROS 也可)",
+                method="POST",
+                path="/api/r8/run",
+                openapi_op="POST /api/r8/run",
+                group="r8",
+                body=lambda c: _r8_body(c, action="status"),
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict)
+                and r.response_json.get("action") == "status"
+                else "r8/run status action mismatch",
+                after=lambda r, c: c.update(r8_run=r.response_json),
+            ),
+            Step(
+                id="plan.optimize_compare",
+                title="POST /api/plan/optimize-compare",
+                method="POST",
+                path="/api/plan/optimize-compare",
+                openapi_op="POST /api/plan/optimize-compare",
+                group="plan",
+                body=lambda c: {
+                    "start": _start_q(c),
+                    "goal": _goal_q(c),
+                    "seed": 7,
+                    "algorithm": "bi_rrt",
+                    "max_iterations": 8000,
+                    "timeout_s": 45,
+                    "activate": "baseline",
+                },
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="plan.last_optimize_compare",
+                title="GET /api/plan/last/optimize-compare",
+                method="GET",
+                path="/api/plan/last/optimize-compare",
+                openapi_op="GET /api/plan/last/optimize-compare",
+                group="plan",
+                expect={200, 404},
+                optional=True,
+            ),
+        ]
+    )
+
     if include_shutdown:
         steps.append(
             Step(
@@ -845,6 +968,46 @@ def _planner_backend_body(ctx: Ctx) -> dict[str, Any]:
                 return {key: pb[key]}
         return dict(pb)
     return {"backend": "python"}
+
+
+def _r8_body(ctx: Ctx, *, action: str = "status") -> dict[str, Any]:
+    """Safe default R8 request body for OpenAPI case drafts / smoke."""
+    body: dict[str, Any] = {
+        "action": action,
+        "planning_time": 5.0,
+        "use_rviz": False,
+        "force_relaunch": False,
+        "sync_scene": False,
+        "start": _start_q(ctx),
+        "goal": _goal_q(ctx),
+    }
+    return body
+
+
+def _check_joint_convert(r: CallResult, ctx: Ctx) -> str | None:
+    data = r.response_json
+    if not isinstance(data, dict) or not data.get("ok"):
+        return "joint_convert.ok != true"
+    q_out = data.get("q")
+    path_out = data.get("path")
+    if not isinstance(q_out, list) and not (
+        isinstance(path_out, list) and path_out
+    ):
+        return "joint_convert missing q/path"
+    # Round-trip when we still have the machine seed in ctx
+    seed = _start_q(ctx)
+    if isinstance(q_out, list) and len(q_out) == len(seed):
+        # machine → urdf → machine should be close with default signs ±1
+        signs = data.get("joint_signs") or [1.0] * len(q_out)
+        offs = data.get("joint_offset_rad") or [0.0] * len(q_out)
+        back = []
+        for i, qu in enumerate(q_out):
+            sign = float(signs[i]) if i < len(signs) else 1.0
+            off = float(offs[i]) if i < len(offs) else 0.0
+            back.append(sign * float(qu) + off)
+        if any(abs(a - b) > 1e-6 for a, b in zip(seed, back)):
+            return "joint_convert roundtrip mismatch"
+    return None
 
 
 def _tool_body(ctx: Ctx) -> dict[str, Any]:

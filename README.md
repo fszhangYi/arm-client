@@ -52,6 +52,19 @@ python -m arm_client web --port 7051
 | 加载构型 | `POST /api/runtime/load-profile` | `elite_ec616` |
 | 双墙场景 | `POST /api/scene/reload-builtin?persist=true` | R5/R9 演示 |
 | 路径对比 | `POST /api/plan/optimize-compare` | 与 Planner 顶栏「路径对比」同源 |
-| 规划 | `POST /api/plan/run` | `extra.path_optimize` / `traj_optimize` |
+| 规划 | `POST /api/plan/run` | `extra.path_optimize` / `traj_optimize`；`store=false` 不覆盖 last |
+| 关节空间 | `POST /api/model/joint_convert` | machine↔URDF（R8 sync/pull_path 公式） |
+| 路径 FK | `POST /api/model/path_fk` | MoveIt 路点 → EE 折线叠画 |
+| R8 清单 | `GET /api/r8/actions` | 枚举动作 + 关节约定 |
+| R8 冒烟 | `GET /api/r8/status` · `POST /api/r8/run` `{action:status}` | 无 ROS 也可 |
+
+客户端单测：
+
+```bat
+set PYTHONPATH=src
+python -m pytest tests/test_r8_api_sync.py -q
+set ARM_CLIENT_LIVE=1
+python -m pytest tests/test_r8_api_sync.py -q
+```
 
 案例包细节见 [`config/cases/README.md`](config/cases/README.md)。

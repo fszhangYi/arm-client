@@ -8,7 +8,7 @@ server:
   port: 7051
 
 suite:
-  profile_id: "demo_6r"
+  profile_id: "elite_ec616"
   # skip destructive endpoints unless explicitly enabled
   include_shutdown: false
   # skip long compare if false
