@@ -2926,13 +2926,16 @@
     Ux.bindShell({
       loadCases: loadCases,
       runSelected: runSelected,
-      runDemo: function () {
-        Ux.runGuidedDemo({
-          loadCases: loadCases,
-          runSelected: runSelected,
-          selectOp: selectCase,
-          setMidTab: setMidTab,
-        });
+      runDemo: function (tourId) {
+        Ux.runGuidedDemo(
+          {
+            loadCases: loadCases,
+            runSelected: runSelected,
+            selectOp: selectCase,
+            setMidTab: setMidTab,
+          },
+          tourId
+        );
       },
     });
   }

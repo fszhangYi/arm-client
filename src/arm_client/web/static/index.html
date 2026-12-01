@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261201p6u5" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261201teachTour1" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -28,7 +28,7 @@
         </span>
         <span id="ctxPill" class="pill" title="目标工作区上下文">上下文 —</span>
         <span id="targetPill" class="pill" title="目标 Base URL">目标 —</span>
-        <button id="btnDemo" class="btn compact primary" type="button" title="分步演示：框出设置区并说明">演示</button>
+        <button id="btnDemo" class="btn compact primary" type="button" title="选择示教流程并分步高亮引导">示教</button>
         <button id="btnAccept" class="btn compact" type="button" title="验收清单">验收</button>
         <button id="btnTheme" class="btn compact" type="button" title="切换浅色/深色">浅色</button>
         <a id="linkTargetDocs" class="btn compact" href="http://127.0.0.1:7050/docs" target="_blank" rel="noopener" title="打开目标服务 Swagger">目标 API</a>
@@ -314,6 +314,23 @@
     </div>
   </div>
 
+  <div id="tourPickerModal" class="modal" hidden>
+    <div class="modal-backdrop" data-tour-picker-close></div>
+    <div class="modal-card tour-picker-card" role="dialog" aria-modal="true" aria-labelledby="tourPickerTitle">
+      <div class="modal-title-row">
+        <h3 id="tourPickerTitle">选择示教流程</h3>
+        <button type="button" class="btn compact" data-tour-picker-close title="关闭">关闭</button>
+      </div>
+      <p class="muted">多种分步高亮示教，选一条即可快速熟悉控制台用法。</p>
+      <div id="tourPickerList" class="tour-picker-list" role="list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="btnTourPickerQuick">直接跑「五步主路径」</button>
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn ghost" data-tour-picker-close>取消</button>
+      </div>
+    </div>
+  </div>
+
   <div id="helpModal" class="modal" hidden>
     <div class="modal-backdrop" data-help-close></div>
     <div class="modal-card help-card" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
@@ -339,9 +356,9 @@
           </ol>
         </div>
       </div>
-      <p class="muted help-note">主路径是「功能组合」；R5/R9 对比与 Planner 顶栏「路径对比」同源；R8 冒烟验证 MoveIt 旁路契约（无 ROS 也可）。案例包见 <code>docs/cases.md</code> 或 <code>config/cases/README.md</code>。</p>
+      <p class="muted help-note">顶栏「示教」可选多种分步流程。主路径是「功能组合」；R5/R9 与 Planner 路径对比同源；R8/MoveIt 组合验证旁路契约。案例包见 <code>docs/cases.md</code>。</p>
       <div class="modal-actions">
-        <button type="button" class="btn" id="btnHelpDemo">跑一遍演示</button>
+        <button type="button" class="btn" id="btnHelpDemo">打开示教目录</button>
         <span class="modal-spacer"></span>
         <button type="button" class="btn primary" data-help-close>知道了</button>
       </div>
@@ -350,8 +367,9 @@
 
   <script src="/static/js/viz3d.js?v=20261201p6u5"></script>
   <script src="/static/js/form_sync.js?v=20261201p6u5"></script>
-  <script src="/static/js/ux.js?v=20261201p6u5"></script>
+  <script src="/static/js/tours.js?v=20261201teachTour1"></script>
+  <script src="/static/js/ux.js?v=20261201teachTour1"></script>
   <script src="/static/js/recipes.js?v=20261201moveit1"></script>
-  <script src="/static/js/app.js?v=20261201moveit1"></script>
+  <script src="/static/js/app.js?v=20261201teachTour1"></script>
 </body>
 </html>

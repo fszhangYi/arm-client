@@ -34,8 +34,8 @@
       body: "左侧确认 Base URL 与 elite_ec616，点「加载清单」。中间默认是功能组合：可逐步执行，也可一键跑完；每步参数可表单或 Raw JSON 改。",
     },
     {
-      title: "真机与帮助",
-      body: "真机请填控箱 IP 并连接；默认 dry_run 更安全。顶栏「演示 / 验收 / ?」可随时回看流程。",
+      title: "示教目录",
+      body: "顶栏「示教」可选择多种分步流程（主路径、R1/R5/R8、MoveIt、单接口、真机安全等）。选一条即可高亮跟着做。",
     },
   ];
 
@@ -246,7 +246,9 @@
     if (title) title.textContent = step.title;
     if (body) body.textContent = step.body;
     if (prev) prev.hidden = coachIndex <= 0;
-    if (next) next.textContent = coachIndex >= COACH_STEPS.length - 1 ? "开始使用" : "下一步";
+    if (next)
+      next.textContent =
+        coachIndex >= COACH_STEPS.length - 1 ? "选择示教" : "下一步";
     if (dots) {
       dots.innerHTML = COACH_STEPS.map(function (_, i) {
         return '<i class="' + (i === coachIndex ? "is-on" : "") + '"></i>';
@@ -322,7 +324,7 @@
     const title = $("demoAnnotTitle");
     const body = $("demoAnnotBody");
     const next = $("btnDemoNext");
-    if (kicker) kicker.textContent = "演示 " + (index + 1) + " / " + total;
+    if (kicker) kicker.textContent = "示教 " + (index + 1) + " / " + total;
     if (title) title.textContent = step.title;
     if (body) body.textContent = step.body;
     if (next) {
@@ -351,10 +353,51 @@
     const btn = $("btnDemo");
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "演示";
+      btn.textContent = "示教";
     }
     window.removeEventListener("resize", layoutDemoHighlight);
     if (msg) notify(msg, "ok", 2800);
+  }
+
+  function closeTourPicker() {
+    const m = $("tourPickerModal");
+    if (m) m.hidden = true;
+  }
+
+  function openTourPicker() {
+    closeHelpModal();
+    closeCoachModal(false);
+    const list = $("tourPickerList");
+    const tours =
+      (global.ArmClientTours && ArmClientTours.list && ArmClientTours.list()) || [];
+    if (list) {
+      list.innerHTML = tours
+        .map(function (t) {
+          return (
+            '<button type="button" class="tour-pick-card" data-tour-id="' +
+            t.id +
+            '" role="listitem">' +
+            '<div class="tour-pick-top">' +
+            '<span class="tour-pick-badge">' +
+            (t.badge || "示教") +
+            "</span>" +
+            '<span class="tour-pick-mins">约 ' +
+            (t.minutes || 2) +
+            " 分钟</span>" +
+            "</div>" +
+            '<div class="tour-pick-title">' +
+            t.title +
+            "</div>" +
+            '<p class="tour-pick-summary">' +
+            (t.summary || "") +
+            "</p>" +
+            "</button>"
+          );
+        })
+        .join("");
+    }
+    const m = $("tourPickerModal");
+    if (m) m.hidden = false;
   }
 
   function waitDemoAdvance() {
@@ -439,6 +482,7 @@
       $("btnCoachNext").addEventListener("click", function () {
         if (coachIndex >= COACH_STEPS.length - 1) {
           closeCoachModal(true);
+          openTourPicker();
           return;
         }
         coachIndex += 1;
@@ -446,12 +490,35 @@
       });
     $("btnDemo") &&
       $("btnDemo").addEventListener("click", function () {
-        if (hooks.runDemo) hooks.runDemo();
+        if (demoTour.active) {
+          endDemoTour("已结束示教");
+          return;
+        }
+        openTourPicker();
       });
     $("btnHelpDemo") &&
       $("btnHelpDemo").addEventListener("click", function () {
         closeHelpModal();
-        if (hooks.runDemo) hooks.runDemo();
+        openTourPicker();
+      });
+    document.querySelectorAll("[data-tour-picker-close]").forEach(function (el) {
+      el.addEventListener("click", closeTourPicker);
+    });
+    $("tourPickerList") &&
+      $("tourPickerList").addEventListener("click", function (ev) {
+        const btn =
+          ev.target && ev.target.closest
+            ? ev.target.closest("[data-tour-id]")
+            : null;
+        if (!btn) return;
+        const id = btn.getAttribute("data-tour-id");
+        if (hooks.runDemo) hooks.runDemo(id);
+        else runGuidedDemo(hooks, id);
+      });
+    $("btnTourPickerQuick") &&
+      $("btnTourPickerQuick").addEventListener("click", function () {
+        if (hooks.runDemo) hooks.runDemo("quick_start");
+        else runGuidedDemo(hooks, "quick_start");
       });
     $("btnDemoNext") &&
       $("btnDemoNext").addEventListener("click", function () {
@@ -462,7 +529,7 @@
       });
     $("btnDemoSkip") &&
       $("btnDemoSkip").addEventListener("click", function () {
-        endDemoTour("已结束演示");
+        endDemoTour("已结束示教");
       });
     $("btnSkipPrepare") &&
       $("btnSkipPrepare").addEventListener("click", function () {
@@ -482,7 +549,12 @@
       const acceptOpen = $("acceptModal") && !$("acceptModal").hidden;
       if (ev.key === "Escape") {
         if (demoOpen) {
-          endDemoTour("已结束演示");
+          endDemoTour("已结束示教");
+          return;
+        }
+        const pickerOpen = $("tourPickerModal") && !$("tourPickerModal").hidden;
+        if (pickerOpen) {
+          closeTourPicker();
           return;
         }
         if (coachOpen) {
@@ -528,90 +600,45 @@
     );
   }
 
-  async function runGuidedDemo(api) {
+  async function runGuidedDemo(api, tourId) {
     if (demoTour.active) {
-      endDemoTour("已结束演示");
+      endDemoTour("已结束示教");
       return;
     }
+    api = api || {};
+    const id =
+      tourId ||
+      (global.ArmClientTours && ArmClientTours.defaultId) ||
+      "quick_start";
+    const meta =
+      (global.ArmClientTours &&
+        ArmClientTours.getMeta &&
+        ArmClientTours.getMeta(id)) ||
+      { title: id };
+    const steps =
+      (global.ArmClientTours &&
+        ArmClientTours.build &&
+        ArmClientTours.build(id, {
+          loadCases: api.loadCases,
+          runSelected: api.runSelected,
+          selectOp: api.selectOp,
+          setMidTab: api.setMidTab,
+          openHelpModal: openHelpModal,
+          closeHelpModal: closeHelpModal,
+        })) ||
+      [];
+    if (!steps.length) {
+      notify("示教目录未加载", "err");
+      return;
+    }
+
+    closeTourPicker();
     closeHelpModal();
     closeCoachModal(true);
     const btn = $("btnDemo");
     if (btn) btn.textContent = "停止";
     demoTour.active = true;
     window.addEventListener("resize", layoutDemoHighlight);
-
-    const steps = [
-      {
-        title: "五步验收路径",
-        body: "连接 → 清单 → 准备 → 测试 → 报告。产品主路径是功能组合（含 R8 冒烟），单接口用于排障。",
-        selector: ".workflow-steps",
-        wf: "connect",
-      },
-      {
-        title: "① 连接 Planner",
-        body: "填写 Base URL（默认 :7050）与 elite_ec616。真机再填控箱 IP。请先启动 Arm Planner。",
-        selector: "#targetPanel",
-        wf: "connect",
-      },
-      {
-        title: "② 加载清单",
-        body: "拉取 OpenAPI 清单，供功能组合与单接口共用。",
-        selector: "#btnLoad",
-        wf: "catalog",
-        busy: true,
-        nextLabel: "加载中…",
-        run: async function () {
-          if (api && api.loadCases) await api.loadCases();
-        },
-      },
-      {
-        title: "功能组合（主路径）",
-        body: "默认停在「功能组合」：选 R1/R3/R4、R5/R9 对比或 R8 冒烟，逐步/一键；每步可改参数。需要时可切「单接口」。",
-        selector: "#recipesMode",
-        wf: "catalog",
-        run: async function () {
-          if (api && api.setMidTab) api.setMidTab("recipes");
-        },
-      },
-      {
-        title: "③ 准备（可选）",
-        body: "「准备工作区」会重置上下文并跑前置。演示里跳过，直接看单接口兜底能力。",
-        selector: "#btnPrepare",
-        wf: "prepare",
-        run: async function () {
-          setWorkflowSteps({ prepare: true }, "④ 演示跳过准备 · 看单接口排障");
-          markAccept("prepare", true);
-        },
-      },
-      {
-        title: "单接口排障",
-        body: "演示选中 GET /api/health（只读）。右侧为说明与请求区。",
-        selector: "#detailPanel",
-        wf: "test",
-        run: async function () {
-          if (api && api.setMidTab) api.setMidTab("apis");
-          if (api && api.selectOp) await api.selectOp("GET /api/health");
-        },
-      },
-      {
-        title: "运行单测",
-        body: "对当前接口发一次请求。成功后状态变 OK，结果在右侧可视化。",
-        selector: "#btnTest",
-        wf: "test",
-        busy: true,
-        nextLabel: "单测中…",
-        run: async function () {
-          if (api && api.runSelected) await api.runSelected();
-        },
-      },
-      {
-        title: "⑤ 报告与验收",
-        body: "画布 / 结果可视化看输出；顶栏「验收」勾交付项。日常请回到功能组合做 EC616 / R8 回归。",
-        selector: "#vizPane",
-        wf: "report",
-        nextLabel: "完成",
-      },
-    ];
 
     try {
       for (let i = 0; i < steps.length; i++) {
@@ -643,7 +670,7 @@
         const go = await waitDemoAdvance();
         if (!go) return;
       }
-      endDemoTour("演示结束 · 可继续单测或全部回归");
+      endDemoTour("示教结束 · " + (meta.title || id));
     } catch (e) {
       endDemoTour("");
       notify(e.message || String(e), "err");
@@ -665,6 +692,8 @@
     bindShell: bindShell,
     maybeShowFirstRunCoach: maybeShowFirstRunCoach,
     runGuidedDemo: runGuidedDemo,
+    openTourPicker: openTourPicker,
+    closeTourPicker: closeTourPicker,
     workflowState: workflowState,
   };
 })(window);
