@@ -792,6 +792,116 @@
         },
       ],
     },
+    {
+      id: "ec616_r8_api",
+      title: "EC616 R8 API 冒烟",
+      summary:
+        "无 ROS 也可：actions → status → joint_convert → path_fk → preview(status) → run(status)。验证 R8 契约与关节 machine↔URDF 转换。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] }],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "actions",
+          title: "② R8 动作清单",
+          op: "GET /api/r8/actions",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "status",
+          title: "③ R8 状态",
+          op: "GET /api/r8/status",
+          hint: "查看 workspace_ok / move_group；无 ROS 也可",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "joint_convert",
+          title: "④ 关节 machine→URDF",
+          op: "POST /api/model/joint_convert",
+          hint: "与 R8 sync/pull_path 同一公式",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              q: ctx.start_q || clone(EC616_START),
+              direction: "machine_to_urdf",
+            };
+          },
+          fields: [
+            { key: "q", label: "q (rad×6)", type: "json" },
+            {
+              key: "direction",
+              label: "direction",
+              type: "select",
+              options: ["machine_to_urdf", "urdf_to_machine"],
+            },
+          ],
+        },
+        {
+          id: "path_fk",
+          title: "⑤ 路径 FK（两路点）",
+          op: "POST /api/model/path_fk",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              path: [
+                ctx.start_q || clone(EC616_START),
+                ctx.goal_q || clone(EC616_GOAL),
+              ],
+            };
+          },
+          fields: [{ key: "path", label: "path (rad[][])", type: "json" }],
+        },
+        {
+          id: "preview",
+          title: "⑥ preview action=status",
+          op: "POST /api/r8/preview",
+          kind: "openapi",
+          defaults: { action: "status" },
+          fields: [
+            {
+              key: "action",
+              label: "action",
+              type: "select",
+              options: ["status", "launch", "stop", "sync", "plan", "compare", "pull_path"],
+            },
+          ],
+        },
+        {
+          id: "run_status",
+          title: "⑦ run action=status",
+          op: "POST /api/r8/run",
+          hint: "仅 status，不启 ROS",
+          kind: "openapi",
+          defaults: { action: "status" },
+          fields: [
+            {
+              key: "action",
+              label: "action",
+              type: "select",
+              options: ["status", "launch", "stop", "sync", "plan", "compare", "pull_path"],
+            },
+          ],
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -800,6 +910,7 @@
       if (/_r1_/.test(r.id)) badge = "R1";
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
+      else if (/_r8_/.test(r.id)) badge = "R8";
       else if (/_r5_r9_/.test(r.id)) badge = "R5+R9";
       else if (/_r5_/.test(r.id)) badge = "R5";
       return {

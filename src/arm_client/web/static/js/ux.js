@@ -20,13 +20,14 @@
     { id: "prepare", title: "工作区准备或跳过", desc: "准备工作区成功，或明确跳过" },
     { id: "test", title: "至少一次功能验收", desc: "功能组合（推荐）或单接口单测产生结果" },
     { id: "report", title: "报告可解读", desc: "画布 / 结果可视化可读" },
+    { id: "r8", title: "R8 API 冒烟（可选）", desc: "功能组合跑通 EC616 R8 API 冒烟（无 ROS 也可）" },
     { id: "shutdown_safe", title: "shutdown 默认拦截", desc: "未勾选「允许 shutdown」时破坏性接口被拦" },
   ];
 
   const COACH_STEPS = [
     {
       title: "欢迎使用 Arm Client",
-      body: "面向 EC616 的本机验收控制台：连上 Planner 后，优先用「功能组合」跑 R1/R3/R4；「单接口」留给排障。",
+      body: "面向 EC616 的本机验收控制台：连上 Planner 后，优先用「功能组合」跑 R1/R3/R4 或 R8 API 冒烟；「单接口」留给排障。",
     },
     {
       title: "加载清单，再跑组合",
@@ -523,7 +524,7 @@
     refreshFooterMeta();
     setWorkflowSteps(
       {},
-      "确认 Planner 地址 → 加载清单 → 功能组合验收（R1→R3→R4）。"
+      "确认 Planner 地址 → 加载清单 → 功能组合验收（R1 / R5·R9 / R8）。"
     );
   }
 
@@ -542,7 +543,7 @@
     const steps = [
       {
         title: "五步验收路径",
-        body: "连接 → 清单 → 准备 → 测试 → 报告。产品主路径是功能组合（EC616 R1/R3/R4），单接口用于排障。",
+        body: "连接 → 清单 → 准备 → 测试 → 报告。产品主路径是功能组合（含 R8 冒烟），单接口用于排障。",
         selector: ".workflow-steps",
         wf: "connect",
       },
@@ -565,7 +566,7 @@
       },
       {
         title: "功能组合（主路径）",
-        body: "默认停在「功能组合」：选 R1/R3/R4，逐步执行或一键跑完；每步可改参数。需要时可切「单接口」。",
+        body: "默认停在「功能组合」：选 R1/R3/R4、R5/R9 对比或 R8 冒烟，逐步/一键；每步可改参数。需要时可切「单接口」。",
         selector: "#recipesMode",
         wf: "catalog",
         run: async function () {
@@ -605,7 +606,7 @@
       },
       {
         title: "⑤ 报告与验收",
-        body: "画布 / 结果可视化看输出；顶栏「验收」勾交付项。日常请回到功能组合做 EC616 回归。",
+        body: "画布 / 结果可视化看输出；顶栏「验收」勾交付项。日常请回到功能组合做 EC616 / R8 回归。",
         selector: "#vizPane",
         wf: "report",
         nextLabel: "完成",

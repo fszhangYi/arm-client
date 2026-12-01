@@ -2501,6 +2501,11 @@
           { test: true, report: true },
           "⑤ 功能组合完成 · 点步骤/胶囊查看各 API 可视化"
         );
+        if (Ux && Ux.markAccept) {
+          Ux.markAccept("test", true);
+          Ux.markAccept("report", true);
+          if (recipe.id === "ec616_r8_api") Ux.markAccept("r8", true);
+        }
       }
     } finally {
       recipeRunning = false;
