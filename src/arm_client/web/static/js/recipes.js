@@ -796,7 +796,7 @@
       id: "ec616_r8_api",
       title: "EC616 R8 API 冒烟",
       summary:
-        "无 ROS 也可：actions → status → joint_convert → path_fk → preview(status) → run(status)。验证 R8 契约与关节 machine↔URDF 转换。",
+        "无 ROS 也可：actions → status → recipes → joint_convert → path_fk → recipe smoke。验证 MoveIt 专用 REST 契约。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -833,8 +833,16 @@
           fields: [],
         },
         {
+          id: "recipes",
+          title: "④ R8 recipes 清单",
+          op: "GET /api/r8/recipes",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
           id: "joint_convert",
-          title: "④ 关节 machine→URDF",
+          title: "⑤ 关节 machine→URDF",
           op: "POST /api/model/joint_convert",
           hint: "与 R8 sync/pull_path 同一公式",
           kind: "openapi",
@@ -856,7 +864,7 @@
         },
         {
           id: "path_fk",
-          title: "⑤ 路径 FK（两路点）",
+          title: "⑥ 路径 FK（两路点）",
           op: "POST /api/model/path_fk",
           kind: "openapi",
           defaults: function (ctx) {
@@ -870,34 +878,118 @@
           fields: [{ key: "path", label: "path (rad[][])", type: "json" }],
         },
         {
-          id: "preview",
-          title: "⑥ preview action=status",
-          op: "POST /api/r8/preview",
+          id: "recipe_smoke",
+          title: "⑦ recipes/smoke/run",
+          op: "POST /api/r8/recipes/{recipe_id}/run",
+          hint: "路径 recipe_id=smoke；无 ROS",
           kind: "openapi",
-          defaults: { action: "status" },
+          pathParams: { recipe_id: "smoke" },
+          defaults: { sync_scene: false, planning_time: 5 },
           fields: [
-            {
-              key: "action",
-              label: "action",
-              type: "select",
-              options: ["status", "launch", "stop", "sync", "plan", "compare", "pull_path"],
-            },
+            { key: "planning_time", label: "planning_time", type: "number" },
+            { key: "sync_scene", label: "sync_scene", type: "boolean" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "ec616_r8_headless_plan",
+      title: "EC616 MoveIt 无头规划组合",
+      summary:
+        "需 move_group：专用 REST sync → plan → pull-path（或一键 recipes/headless_plan）。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] }],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "status",
+          title: "② R8 状态",
+          op: "GET /api/r8/status",
+          hint: "确认 move_group_services",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "sync",
+          title: "③ POST /api/r8/sync",
+          op: "POST /api/r8/sync",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              sync_scene: true,
+              planning_time: 10,
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "sync_scene", label: "sync_scene", type: "boolean" },
           ],
         },
         {
-          id: "run_status",
-          title: "⑦ run action=status",
-          op: "POST /api/r8/run",
-          hint: "仅 status，不启 ROS",
+          id: "plan",
+          title: "④ POST /api/r8/plan",
+          op: "POST /api/r8/plan",
           kind: "openapi",
-          defaults: { action: "status" },
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              sync_scene: true,
+              planning_time: 10,
+            };
+          },
           fields: [
-            {
-              key: "action",
-              label: "action",
-              type: "select",
-              options: ["status", "launch", "stop", "sync", "plan", "compare", "pull_path"],
-            },
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "planning_time", label: "planning_time", type: "number" },
+          ],
+        },
+        {
+          id: "pull",
+          title: "⑤ POST /api/r8/pull-path",
+          op: "POST /api/r8/pull-path",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "recipe_one_shot",
+          title: "⑥（可选）recipes/headless_plan 一键",
+          op: "POST /api/r8/recipes/{recipe_id}/run",
+          hint: "等价于 sync→plan→pull；可跳过上面分步",
+          kind: "openapi",
+          pathParams: { recipe_id: "headless_plan" },
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              sync_scene: true,
+              planning_time: 10,
+              stop_on_fail: true,
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json" },
+            { key: "goal", label: "goal", type: "json" },
+            { key: "stop_on_fail", label: "stop_on_fail", type: "boolean" },
           ],
         },
       ],

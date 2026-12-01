@@ -55,16 +55,20 @@ python -m arm_client web --port 7051
 | 规划 | `POST /api/plan/run` | `extra.path_optimize` / `traj_optimize`；`store=false` 不覆盖 last |
 | 关节空间 | `POST /api/model/joint_convert` | machine↔URDF（R8 sync/pull_path 公式） |
 | 路径 FK | `POST /api/model/path_fk` | MoveIt 路点 → EE 折线叠画 |
-| R8 清单 | `GET /api/r8/actions` | 枚举动作 + 关节约定 |
-| R8 冒烟 | `GET /api/r8/status` · `POST /api/r8/run` `{action:status}` | 无 ROS 也可 |
+| R8 清单 | `GET /api/r8/actions` · `GET /api/r8/recipes` | 枚举动作 / 命名组合 |
+| R8 专用 | `POST /api/r8/sync` · `plan` · `pull-path` · `launch` · `stop` | MoveIt REST（无需 body.action） |
+| R8 组合 | `POST /api/r8/recipes/{id}/run` | `smoke` / `headless_plan` / `rviz_pull` |
+| R8 冒烟 | `GET /api/r8/status` · `recipes/smoke/run` | 无 ROS 也可 |
+| 客户端抽象 | `arm_client.moveit.MoveItClient` | 专用 REST + combo_* 功能组合 |
 
 客户端单测：
 
 ```bat
 set PYTHONPATH=src
+python -m pytest tests/moveit -q
 python -m pytest tests/test_r8_api_sync.py -q
 set ARM_CLIENT_LIVE=1
-python -m pytest tests/test_r8_api_sync.py -q
+python -m pytest tests/moveit -q
 ```
 
 案例包细节见 [`config/cases/README.md`](config/cases/README.md)。

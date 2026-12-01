@@ -184,39 +184,71 @@ KNOWN_REQUEST_SCHEMAS: dict[str, dict[str, Any]] = {
             "goal": {"type": "array", "items": {"type": "number"}},
         },
     },
-    "POST /api/model/joint_convert": {
-        "type": "object",
-        "title": "JointConvertBody",
-        "required": ["direction"],
-        "properties": {
-            "direction": {
-                "type": "string",
-                "enum": ["machine_to_urdf", "urdf_to_machine"],
-                "default": "machine_to_urdf",
-            },
-            "q": {"type": "array", "items": {"type": "number"}},
-            "path": {
-                "type": "array",
-                "items": {"type": "array", "items": {"type": "number"}},
-            },
-            "joint_offset_rad": {"type": "array", "items": {"type": "number"}},
-            "joint_signs": {"type": "array", "items": {"type": "number"}},
-        },
-    },
-    "POST /api/model/path_fk": {
-        "type": "object",
-        "title": "PathFkBody",
-        "required": ["path"],
-        "properties": {
-            "path": {
-                "type": "array",
-                "minItems": 1,
-                "items": {"type": "array", "items": {"type": "number"}},
-            }
-        },
+}
+
+_R8_PARAMS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "title": "R8ParamsBody",
+    "properties": {
+        "planning_time": {"type": "number", "default": 10.0},
+        "use_rviz": {"type": "boolean", "default": False},
+        "force_relaunch": {"type": "boolean", "default": False},
+        "sync_scene": {"type": "boolean", "default": True},
+        "start": {"type": "array", "items": {"type": "number"}},
+        "goal": {"type": "array", "items": {"type": "number"}},
+        "planner_id": {"type": "string", "default": "RRTConnectkConfigDefault"},
+        "stop_on_fail": {"type": "boolean", "default": True},
     },
 }
 
+# Dedicated MoveIt REST + recipe run share R8ParamsBody-shaped payloads.
+KNOWN_REQUEST_SCHEMAS.update(
+    {
+        "POST /api/r8/sync": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/plan": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/compare": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/pull-path": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/launch": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/stop": dict(_R8_PARAMS_SCHEMA),
+        "POST /api/r8/recipes/{recipe_id}/run": dict(_R8_PARAMS_SCHEMA),
+    }
+)
+
+KNOWN_REQUEST_SCHEMAS.update(
+    {
+        "POST /api/model/joint_convert": {
+            "type": "object",
+            "title": "JointConvertBody",
+            "required": ["direction"],
+            "properties": {
+                "direction": {
+                    "type": "string",
+                    "enum": ["machine_to_urdf", "urdf_to_machine"],
+                    "default": "machine_to_urdf",
+                },
+                "q": {"type": "array", "items": {"type": "number"}},
+                "path": {
+                    "type": "array",
+                    "items": {"type": "array", "items": {"type": "number"}},
+                },
+                "joint_offset_rad": {"type": "array", "items": {"type": "number"}},
+                "joint_signs": {"type": "array", "items": {"type": "number"}},
+            },
+        },
+        "POST /api/model/path_fk": {
+            "type": "object",
+            "title": "PathFkBody",
+            "required": ["path"],
+            "properties": {
+                "path": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "array", "items": {"type": "number"}},
+                }
+            },
+        },
+    }
+)
 
 _PIPE_SPLIT = re.compile(
     r"(?<![=\w])([a-zA-Z_][\w-]*)(?:\s*\|\s*([a-zA-Z_][\w-]*))+|"

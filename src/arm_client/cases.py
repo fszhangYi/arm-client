@@ -88,8 +88,17 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/execution/stop": ["POST /api/execution/play"],
     "GET /api/r8/actions": [],
     "GET /api/r8/status": [],
+    "GET /api/r8/recipes": [],
+    "GET /api/r8/recipes/{recipe_id}": ["GET /api/r8/recipes"],
     "POST /api/r8/preview": ["GET /api/r8/actions"],
     "POST /api/r8/run": ["GET /api/r8/status"],
+    "POST /api/r8/sync": ["GET /api/r8/status"],
+    "POST /api/r8/plan": ["GET /api/r8/status"],
+    "POST /api/r8/compare": ["GET /api/r8/status"],
+    "POST /api/r8/pull-path": ["GET /api/r8/status"],
+    "POST /api/r8/launch": ["GET /api/r8/status"],
+    "POST /api/r8/stop": ["GET /api/r8/status"],
+    "POST /api/r8/recipes/{recipe_id}/run": ["GET /api/r8/recipes"],
 }
 
 
@@ -213,6 +222,13 @@ def draft_request(
     path_params: dict[str, Any] = {}
     if ctx.get("session_id") and "{session_id}" in template:
         path_params["session_id"] = ctx["session_id"]
+    if "{recipe_id}" in template:
+        path_params["recipe_id"] = ctx.get("recipe_id") or "smoke"
+        # Prefer concrete suite path when already resolved (e.g. .../smoke/run)
+        if "{" not in path and "/recipes/" in path:
+            pass
+        else:
+            path = template.replace("{recipe_id}", str(path_params["recipe_id"]))
     return {
         "ok": True,
         "op": op_key,
@@ -527,6 +543,7 @@ def prepare_workspace(
         "POST /api/model/joint_convert",
         "GET /api/r8/actions",
         "GET /api/r8/status",
+        "GET /api/r8/recipes",
     ]
     results = []
     for op in chain:

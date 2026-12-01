@@ -864,7 +864,9 @@ def build_suite(
                 if isinstance(r.response_json, dict)
                 and isinstance(r.response_json.get("actions"), list)
                 and "pull_path" in (r.response_json.get("actions") or [])
-                else "r8/actions missing pull_path",
+                and isinstance((r.response_json.get("endpoints") or {}), dict)
+                and (r.response_json.get("endpoints") or {}).get("plan")
+                else "r8/actions missing pull_path or dedicated endpoints",
                 after=lambda r, c: c.update(r8_actions=r.response_json),
             ),
             Step(
@@ -878,6 +880,24 @@ def build_suite(
                 if isinstance(r.response_json, dict) and r.response_json.get("ok")
                 else "r8/status.ok != true",
                 after=lambda r, c: c.update(r8_status=r.response_json),
+            ),
+            Step(
+                id="r8.recipes",
+                title="GET /api/r8/recipes",
+                method="GET",
+                path="/api/r8/recipes",
+                openapi_op="GET /api/r8/recipes",
+                group="r8",
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict)
+                and isinstance(r.response_json.get("recipes"), list)
+                and any(
+                    (x or {}).get("id") == "smoke"
+                    for x in (r.response_json.get("recipes") or [])
+                    if isinstance(x, dict)
+                )
+                else "r8/recipes missing smoke",
+                after=lambda r, c: c.update(r8_recipes=r.response_json),
             ),
             Step(
                 id="r8.preview_status",
@@ -905,6 +925,88 @@ def build_suite(
                 and r.response_json.get("action") == "status"
                 else "r8/run status action mismatch",
                 after=lambda r, c: c.update(r8_run=r.response_json),
+            ),
+            Step(
+                id="r8.recipe_smoke",
+                title="POST /api/r8/recipes/smoke/run",
+                method="POST",
+                path="/api/r8/recipes/smoke/run",
+                openapi_op="POST /api/r8/recipes/{recipe_id}/run",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                check=lambda r, c: None
+                if isinstance(r.response_json, dict)
+                and r.response_json.get("ok")
+                and r.response_json.get("recipe_id") == "smoke"
+                else "r8 recipe smoke failed",
+                after=lambda r, c: c.update(r8_recipe_smoke=r.response_json),
+            ),
+            # Dedicated REST (optional — ROS-heavy may fail without move_group)
+            Step(
+                id="r8.sync",
+                title="POST /api/r8/sync",
+                method="POST",
+                path="/api/r8/sync",
+                openapi_op="POST /api/r8/sync",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="r8.plan",
+                title="POST /api/r8/plan",
+                method="POST",
+                path="/api/r8/plan",
+                openapi_op="POST /api/r8/plan",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="r8.pull_path",
+                title="POST /api/r8/pull-path",
+                method="POST",
+                path="/api/r8/pull-path",
+                openapi_op="POST /api/r8/pull-path",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="r8.compare",
+                title="POST /api/r8/compare",
+                method="POST",
+                path="/api/r8/compare",
+                openapi_op="POST /api/r8/compare",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="r8.launch",
+                title="POST /api/r8/launch",
+                method="POST",
+                path="/api/r8/launch",
+                openapi_op="POST /api/r8/launch",
+                group="r8",
+                body=lambda c: _r8_params(c, use_rviz=False, force_relaunch=False),
+                expect={200, 400, 422},
+                optional=True,
+            ),
+            Step(
+                id="r8.stop",
+                title="POST /api/r8/stop",
+                method="POST",
+                path="/api/r8/stop",
+                openapi_op="POST /api/r8/stop",
+                group="r8",
+                body=lambda c: _r8_params(c),
+                expect={200, 400, 422},
+                optional=True,
             ),
             Step(
                 id="plan.optimize_compare",
@@ -970,17 +1072,29 @@ def _planner_backend_body(ctx: Ctx) -> dict[str, Any]:
     return {"backend": "python"}
 
 
-def _r8_body(ctx: Ctx, *, action: str = "status") -> dict[str, Any]:
-    """Safe default R8 request body for OpenAPI case drafts / smoke."""
-    body: dict[str, Any] = {
-        "action": action,
-        "planning_time": 5.0,
-        "use_rviz": False,
-        "force_relaunch": False,
-        "sync_scene": False,
+def _r8_params(
+    ctx: Ctx,
+    *,
+    use_rviz: bool = False,
+    force_relaunch: bool = False,
+    sync_scene: bool = False,
+    planning_time: float = 5.0,
+) -> dict[str, Any]:
+    """Body for dedicated R8 REST / recipes (no action)."""
+    return {
+        "planning_time": float(planning_time),
+        "use_rviz": bool(use_rviz),
+        "force_relaunch": bool(force_relaunch),
+        "sync_scene": bool(sync_scene),
         "start": _start_q(ctx),
         "goal": _goal_q(ctx),
     }
+
+
+def _r8_body(ctx: Ctx, *, action: str = "status") -> dict[str, Any]:
+    """Safe default R8 request body for OpenAPI case drafts / smoke."""
+    body = _r8_params(ctx)
+    body["action"] = action
     return body
 
 

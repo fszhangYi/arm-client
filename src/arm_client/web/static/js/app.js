@@ -2279,6 +2279,10 @@
   async function runRecipeOpenapiStep(step) {
     const body = effectiveStepBody(step);
     setStepParamObj(step.id, body);
+    const path_params =
+      step.pathParams && typeof step.pathParams === "object"
+        ? step.pathParams
+        : null;
     const payload = {
       ...target(),
       op: step.op,
@@ -2288,7 +2292,7 @@
       body,
       body_provided: true,
       params: null,
-      path_params: null,
+      path_params,
       params_provided: false,
     };
     const r = await fetch("/api/cases/run", {
