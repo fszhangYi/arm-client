@@ -856,6 +856,76 @@
     );
   }
 
+  function isG3GatePayload(payload) {
+    return !!(
+      payload &&
+      typeof payload === "object" &&
+      (payload.module_id === "G3" ||
+        (payload.report &&
+          payload.report.gate &&
+          (payload.report.require_executable != null ||
+            payload.report.fault_taxonomy)))
+    );
+  }
+
+  function visualizeG3Gate(payload, call) {
+    const rep = payload.report || {};
+    const gate = String(rep.gate || (payload.ok ? "PASS" : "REJECT"));
+    const passGate = gate === "PASS";
+    // Recipe may mark REJECT as intentional success via expectBodyOk=false;
+    // visualization still shows the gate color, with clear copy.
+    let html = "";
+    html += `<div class="r1-verdict ${passGate ? "ok" : "fail"}">`;
+    html += `<div class="r1-verdict-title">G3 门禁 ${escapeHtml(gate)}</div>`;
+    html += `<div class="r1-verdict-sub">${escapeHtml(
+      String(rep.ui_blurb || payload.error || "")
+    )}</div>`;
+    html += `</div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G3/run`));
+    chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
+    chips.push(
+      chip(
+        `require=${rep.require_executable !== false}`,
+        rep.require_executable === false ? "fail" : "ok"
+      )
+    );
+    if (rep.include_tt != null)
+      chips.push(chip(`include_tt=${!!rep.include_tt}`));
+    const codes = Array.isArray(rep.fault_codes) ? rep.fault_codes : [];
+    if (codes.length) chips.push(chip(`codes:${codes.length}`, "fail"));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+    if (codes.length) {
+      html +=
+        `<div class="subhead">故障分类</div><div class="r1-faults">` +
+        codes
+          .map(function (c) {
+            return `<code>${escapeHtml(String(c))}</code>`;
+          })
+          .join(" ") +
+        `</div>`;
+    }
+    const tax = Array.isArray(rep.fault_taxonomy) ? rep.fault_taxonomy : [];
+    if (tax.length) {
+      html += tableFromArray(
+        tax.slice(0, 24).map(function (t, i) {
+          return {
+            i: i,
+            code: t.code,
+            message: t.message,
+            joint: t.joint != null ? t.joint : "",
+            t: t.t != null ? t.t : "",
+          };
+        }),
+        "fault_taxonomy"
+      );
+    }
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
+  }
+
   function isEc616PullPayload(payload) {
     if (isG2InjectPayload(payload)) return false;
     return !!(
@@ -1174,6 +1244,7 @@
 
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
+    if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);
     if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
 
     const chips = [];
@@ -2499,11 +2570,13 @@
     $("docBrief").textContent = ok
       ? isG2InjectPayload(payload)
         ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过"
-        : isEc616PullPayload(payload)
-          ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
-          : isPlanStepResult(selectedRecipeStep, payload)
-            ? "规划结果 · 三维画布播放路径/轨迹动画"
-            : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
+        : isG3GatePayload(payload)
+          ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
+          : isEc616PullPayload(payload)
+            ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+            : isPlanStepResult(selectedRecipeStep, payload)
+              ? "规划结果 · 三维画布播放路径/轨迹动画"
+              : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
       : "功能组合步骤失败";
     $("docDetails").classList.add("hidden");
     $("reqBox").classList.add("hidden");
@@ -2610,18 +2683,32 @@
         rj.trajectory_executable_ok !== false &&
         !(typeof rj.n_faults === "number" && rj.n_faults > 0);
       if (step.expectBodyOk === false) {
-        // R3 tight-limit step: must fail executability to pass the recipe step.
+        // R3/G3: intentional reject — body must fail for the recipe step to pass.
         if (bodyOk) {
+          const gate =
+            rj.report && rj.report.gate != null ? String(rj.report.gate) : "";
           throw new Error(
-            "期望本步可执行性失败（门闩自检），但返回 ok=true；请确认 v_lim 已收紧"
+            gate
+              ? "期望门禁 REJECT，但返回 gate=" + gate
+              : "期望本步失败（门禁/限幅自检），但返回 ok=true；请确认限幅已收紧"
           );
         }
+        // ok=false is success for this step — do not fall through to G+ error throw.
       } else if (step.expectBodyOk === true && !bodyOk) {
         const faults = Array.isArray(rj.faults) ? rj.faults.filter(Boolean) : [];
+        const tax =
+          rj.report && Array.isArray(rj.report.fault_codes)
+            ? rj.report.fault_codes
+            : [];
         throw new Error(
           String(
             rj.error ||
-              (faults.length ? faults.slice(0, 3).join(" | ") : "可执行性未通过")
+              (rj.report && rj.report.ui_blurb) ||
+              (tax.length
+                ? tax.slice(0, 4).join(" | ")
+                : faults.length
+                  ? faults.slice(0, 3).join(" | ")
+                  : "可执行性/门禁未通过")
           )
         );
       } else if (rj.ok === false && (rj.error || rj.module_id)) {

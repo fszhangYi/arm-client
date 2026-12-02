@@ -1751,6 +1751,393 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g3",
+      title: "G3 可执行性门禁",
+      paramsVersion: "2026-12-02-g3",
+      summary:
+        "服务端门禁：规划短段 → G3 PASS（软限幅）→ G3 REJECT（收紧，失败即通过）→ 恢复后 require_executable 导出。差在「默认强制 + 失败分类」。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G3 请保持 elite_ec616",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            ctx.start_q = clone(EC616_R3_START);
+            ctx.goal_q = clone(EC616_R3_GOAL);
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.profile_start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.profile_goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "plan",
+          title: "② 规划短路径",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          hint: "起终点按度编辑；须 store=true 以便服务端生成赋时轨迹供 G3 检查",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R3_START),
+              goal: ctx.goal_q || clone(EC616_R3_GOAL),
+              store: true,
+              params: {
+                algorithm: "bi_rrt",
+                seed: 7,
+                max_iterations: 8000,
+                timeout_s: 60,
+                extra: { path_optimize: true },
+              },
+            };
+          },
+          paramActions: [
+            {
+              id: "preset_segment",
+              label: "恢复预置短段",
+              apply: function (params) {
+                params.start = clone(EC616_R3_START);
+                params.goal = clone(EC616_R3_GOAL);
+                params.store = true;
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "start",
+              label: "起点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [{ label: "预置起点", value: clone(EC616_R3_START) }],
+            },
+            {
+              key: "goal",
+              label: "终点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [{ label: "预置终点", value: clone(EC616_R3_GOAL) }],
+            },
+            {
+              key: "params.algorithm",
+              label: "规划算法",
+              type: "select",
+              options: ["bi_rrt", "rrt", "rrt_star", "apf_rrt"],
+            },
+            {
+              key: "store",
+              label: "写入 last 轨迹",
+              type: "boolean",
+              hint: "必须开，G3 读服务端 last_trajectory",
+            },
+          ],
+        },
+        {
+          id: "g3_pass",
+          title: "③ G3 门禁（应 PASS）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G3" },
+          expectBodyOk: true,
+          hint: "软限幅 + require_executable；期望 gate=PASS",
+          defaults: {
+            params: {
+              require_executable: true,
+              include_tt: true,
+              adapter_id: "ec616_tt",
+              v_lim: EC616_R3_V,
+              a_lim: EC616_R3_A,
+              j_lim: EC616_R3_J,
+              strict_jerk: false,
+              tol_frac: 0.02,
+              tt_t: 0.008,
+              max_delta_deg: 2.0,
+              stream_max_rad_s: 0.5,
+            },
+          },
+          paramActions: [
+            {
+              id: "soft_limits",
+              label: "实验室软限幅 0.4/0.5/5",
+              apply: function (params) {
+                if (!params.params) params.params = {};
+                params.params.v_lim = EC616_R3_V;
+                params.params.a_lim = EC616_R3_A;
+                params.params.j_lim = EC616_R3_J;
+                params.params.strict_jerk = false;
+                params.params.require_executable = true;
+                params.params.include_tt = true;
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "params.require_executable",
+              label: "强制可执行门禁",
+              type: "boolean",
+              hint: "开=未通过则 REJECT",
+            },
+            {
+              key: "params.include_tt",
+              label: "含 EC616 TT 检查",
+              type: "boolean",
+            },
+            {
+              key: "params.adapter_id",
+              label: "适配器",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            {
+              key: "params.v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.05,
+              min: 0.01,
+              presets: [
+                { label: "0.4", value: 0.4 },
+                { label: "1.0", value: 1.0 },
+              ],
+            },
+            {
+              key: "params.a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.05,
+              min: 0.01,
+              presets: [
+                { label: "0.5", value: 0.5 },
+                { label: "2.0", value: 2.0 },
+              ],
+            },
+            {
+              key: "params.j_lim",
+              label: "加加速度 j (rad/s³)",
+              type: "number",
+              step: 0.5,
+              presets: [
+                { label: "5", value: 5 },
+                { label: "15", value: 15 },
+              ],
+            },
+            {
+              key: "params.strict_jerk",
+              label: "jerk 超限算失败",
+              type: "boolean",
+              hint: "关=仅警告（实验室默认）",
+            },
+            {
+              key: "params.tt_t",
+              label: "TT 周期 (s)",
+              type: "number",
+              step: 0.001,
+              presets: [
+                { label: "8ms", value: 0.008 },
+                { label: "16ms", value: 0.016 },
+              ],
+            },
+            {
+              key: "params.max_delta_deg",
+              label: "单步最大 |Δq| (°)",
+              type: "number",
+              step: 0.1,
+              presets: [
+                { label: "2°", value: 2 },
+                { label: "3°", value: 3 },
+              ],
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g3_pass = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g3_reject",
+          title: "④ G3 门禁（应 REJECT）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G3" },
+          expectBodyOk: false,
+          hint: "故意把 v/a 收到几乎为 0；本步「门禁拒绝」才算通过（失败即成功）",
+          defaults: {
+            params: {
+              require_executable: true,
+              include_tt: true,
+              adapter_id: "ec616_tt",
+              v_lim: 0.000001,
+              a_lim: 0.000001,
+              tol_frac: 0,
+              tt_t: 0.008,
+              max_delta_deg: 2.0,
+              stream_max_rad_s: 0.5,
+            },
+          },
+          paramActions: [
+            {
+              id: "tighten",
+              label: "收紧到几乎 0",
+              apply: function (params) {
+                if (!params.params) params.params = {};
+                params.params.v_lim = 0.000001;
+                params.params.a_lim = 0.000001;
+                params.params.tol_frac = 0;
+                params.params.require_executable = true;
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "params.require_executable",
+              label: "强制可执行门禁",
+              type: "boolean",
+              hint: "须开，才会 REJECT 而非 WARN",
+            },
+            {
+              key: "params.v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.000001,
+              hint: "保持极小以触发限幅",
+            },
+            {
+              key: "params.a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.000001,
+            },
+            {
+              key: "params.tol_frac",
+              label: "相对容差",
+              type: "number",
+              step: 0.01,
+              hint: "自检建议 0",
+            },
+            {
+              key: "params.include_tt",
+              label: "含 EC616 TT 检查",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g3_reject = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g3_pass_again",
+          title: "⑤ 恢复软限后再 PASS",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G3" },
+          expectBodyOk: true,
+          hint: "恢复实验室软限幅，确认门禁重新放行",
+          defaults: {
+            params: {
+              require_executable: true,
+              include_tt: true,
+              adapter_id: "ec616_tt",
+              v_lim: EC616_R3_V,
+              a_lim: EC616_R3_A,
+              j_lim: EC616_R3_J,
+              strict_jerk: false,
+              tol_frac: 0.02,
+              tt_t: 0.008,
+              max_delta_deg: 2.0,
+              stream_max_rad_s: 0.5,
+            },
+          },
+          fields: [
+            {
+              key: "params.v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.05,
+              presets: [{ label: "0.4", value: 0.4 }],
+            },
+            {
+              key: "params.a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.05,
+              presets: [{ label: "0.5", value: 0.5 }],
+            },
+            {
+              key: "params.strict_jerk",
+              label: "jerk 超限算失败",
+              type: "boolean",
+              hint: "关=仅警告",
+            },
+            {
+              key: "params.require_executable",
+              label: "强制可执行门禁",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g3_pass_again =
+              window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "export_gate",
+          title: "⑥ 可执行才导出",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          expectBodyOk: true,
+          hint: "require_executable=true：门禁未通过则拒绝吐 commands",
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: true,
+            tt_t: 0.008,
+            max_delta_deg: 2.0,
+            stream_max_rad_s: 0.5,
+          },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "适配器",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            {
+              key: "require_executable",
+              label: "导出前强制可执行",
+              type: "boolean",
+              hint: "G3 落地关键：默认开",
+            },
+            {
+              key: "max_commands",
+              label: "max_commands",
+              type: "number",
+            },
+            {
+              key: "max_delta_deg",
+              label: "单步最大 |Δq| (°)",
+              type: "number",
+              step: 0.1,
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.export = p;
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
