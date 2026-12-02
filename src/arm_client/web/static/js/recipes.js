@@ -1490,6 +1490,203 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g2",
+      title: "G2 安全注入交卷",
+      paramsVersion: "2026-12-02-g2",
+      summary:
+        "仿 G1 交卷链：加载 → 规划 → 导出 → Client 按剧本注入采证 → POST G2/analyze。默认可演示剧本（dry_run）；看门狗/重连待接。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "catalog",
+          title: "② 拉取 G2 剧本",
+          kind: "local",
+          localMethod: "GET",
+          localPath: "/api/ec616/g2/catalog",
+          hint: "Client 剧本目录；与 Planner G2 catalog 对齐",
+          defaults: {},
+          fields: [],
+          after: function (ctx, data) {
+            ctx.g2_catalog = data;
+            ctx.g2_demo_ids = data.demo_ids || [];
+          },
+        },
+        {
+          id: "plan",
+          title: "③ 规划短路径",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              params: { algorithm: "bi_rrt", seed: 7 },
+              store: true,
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
+            { key: "params", label: "params", type: "json" },
+          ],
+        },
+        {
+          id: "export",
+          title: "④ 导出 EC 契约",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "adapter_id",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            { key: "max_commands", label: "max_commands", type: "number" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.nominal = p.nominal || [];
+            ctx.export = p;
+          },
+        },
+        {
+          id: "g2_inject",
+          title: "⑤ Client 注入采证",
+          kind: "local",
+          localPath: "/api/ec616/g2/run-scenario",
+          hint:
+            "选可演示剧本；默认 dry_run。真机勾选顶栏「真机执行」。看门狗/重连会直接报未接入。",
+          defaults: function (ctx, opts) {
+            var body = {
+              scenario_id: "tracking_overdev",
+              dry_run: !opts.live,
+              commands: ctx.commands || [],
+            };
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
+            return body;
+          },
+          paramActions: [
+            {
+              id: "sc_tracking",
+              label: "剧本·跟踪超差",
+              apply: function (params) {
+                params.scenario_id = "tracking_overdev";
+              },
+            },
+            {
+              id: "sc_max_delta",
+              label: "剧本·MAX_DELTA",
+              apply: function (params) {
+                params.scenario_id = "max_delta_trip";
+              },
+            },
+            {
+              id: "sc_soft",
+              label: "剧本·软限位",
+              apply: function (params) {
+                params.scenario_id = "soft_limit_trip";
+              },
+            },
+            {
+              id: "sc_estop",
+              label: "剧本·软急停",
+              apply: function (params) {
+                params.scenario_id = "soft_estop";
+              },
+            },
+            {
+              id: "sc_enable",
+              label: "剧本·未使能",
+              apply: function (params) {
+                params.scenario_id = "enable_denied";
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "scenario_id",
+              label: "剧本 id",
+              type: "select",
+              options: [
+                "tracking_overdev",
+                "max_delta_trip",
+                "soft_limit_trip",
+                "soft_estop",
+                "enable_denied",
+                "watchdog_timeout",
+                "reconnect_timeout",
+              ],
+              hint: "前 5 个可演示；后 2 个待接",
+              presets: [
+                { label: "跟踪超差", value: "tracking_overdev" },
+                { label: "MAX_DELTA", value: "max_delta_trip" },
+                { label: "软急停", value: "soft_estop" },
+              ],
+            },
+            {
+              key: "dry_run",
+              label: "dry_run（勾选=软件注入）",
+              type: "boolean",
+              hint: "真机请取消，或勾选顶栏「真机执行」",
+            },
+            {
+              key: "robot_ip",
+              label: "robot_ip（可空=侧栏会话）",
+              type: "string",
+            },
+            { key: "commands", label: "commands", type: "json" },
+          ],
+          after: function (ctx, data) {
+            ctx.g2_run = data;
+            ctx.g2_materials = (data && data.materials) || null;
+            ctx.stop_reason =
+              (data && data.execution && data.execution.stop_reason) ||
+              (data && data.materials && data.materials.stop_reason) ||
+              null;
+          },
+        },
+        {
+          id: "g2_analyze",
+          title: "⑥ G2 交卷分析",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G2" },
+          hint: "提交 scenario_id + observed_states + log_events；服务端对照 expect",
+          defaults: function (ctx) {
+            var m = ctx.g2_materials || {
+              scenario_id: "tracking_overdev",
+              observed_states: [],
+              log_events: [],
+              dry_run: true,
+            };
+            return { materials: clone(m) };
+          },
+          fields: [{ key: "materials", label: "materials", type: "json" }],
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -1565,12 +1762,17 @@
         merged.commands = null;
       }
     }
+    if (
+      path.indexOf("/api/ec616/g2/run-scenario") >= 0 ||
+      step.id === "g2_inject"
+    ) {
+      if (ctx && Array.isArray(ctx.commands) && ctx.commands.length) {
+        merged.commands = ctx.commands;
+      }
+    }
     // G1 analyze: never keep a stale empty materials.measured from the first
     // resolveParams (deepMerge lets [] overwrite fresh ctx after pull).
-    if (
-      step.id === "g1_analyze" ||
-      String(step.op || "").indexOf("/api/gplus/modules/") >= 0
-    ) {
+    if (step.id === "g1_analyze") {
       if (!merged.materials || typeof merged.materials !== "object") {
         merged.materials = {};
       }
@@ -1600,6 +1802,19 @@
       }
       if (ctx && ctx.pull_fault_debounce != null) {
         merged.materials.fault_debounce = ctx.pull_fault_debounce;
+      }
+    }
+    // G2 analyze: prefer fresh materials from inject step.
+    if (step.id === "g2_analyze") {
+      if (ctx && ctx.g2_materials && typeof ctx.g2_materials === "object") {
+        merged.materials = clone(ctx.g2_materials);
+      } else if (!merged.materials || typeof merged.materials !== "object") {
+        merged.materials = {
+          scenario_id: "tracking_overdev",
+          observed_states: [],
+          log_events: [],
+          dry_run: true,
+        };
       }
     }
     return merged;

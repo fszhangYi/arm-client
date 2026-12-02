@@ -2699,18 +2699,28 @@
             String(s.localPath || "").indexOf("pull-run") >= 0
         );
         if (pull) refreshStepParamsFromDefaults(pull);
+        const g2inj = (recipe.steps || []).find(
+          (s) =>
+            s.id === "g2_inject" ||
+            String(s.localPath || "").indexOf("/api/ec616/g2/run-scenario") >= 0
+        );
+        if (g2inj) refreshStepParamsFromDefaults(g2inj);
       }
       // After pull, force G1 materials from ctx (drop sticky empty measured).
       if (
         step.id === "pull" ||
         String(step.localPath || "").indexOf("pull-run") >= 0
       ) {
-        const g1 = (recipe.steps || []).find(
-          (s) =>
-            s.id === "g1_analyze" ||
-            String(s.op || "").indexOf("/api/gplus/modules/") >= 0
-        );
+        const g1 = (recipe.steps || []).find((s) => s.id === "g1_analyze");
         if (g1) refreshStepParamsFromDefaults(g1);
+      }
+      // After G2 inject, refresh analyze materials from ctx.g2_materials.
+      if (
+        step.id === "g2_inject" ||
+        String(step.localPath || "").indexOf("/api/ec616/g2/run-scenario") >= 0
+      ) {
+        const g2 = (recipe.steps || []).find((s) => s.id === "g2_analyze");
+        if (g2) refreshStepParamsFromDefaults(g2);
       }
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;

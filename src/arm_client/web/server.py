@@ -121,6 +121,17 @@ class Ec616HilMutateBody(BaseModel):
     commands: list[dict[str, Any]] = Field(..., min_length=1)
 
 
+class Ec616G2ScenarioBody(BaseModel):
+    """G2: run one safety-inject scenario; return materials for analyze."""
+
+    scenario_id: str = Field(..., min_length=1, description="见 GET /api/ec616/g2/catalog")
+    commands: list[dict[str, Any]] = Field(
+        ..., min_length=1, description="export 后的 EC 命令流"
+    )
+    dry_run: bool = Field(True, description="默认软件注入；真机须 false + 已连接/robot_ip")
+    robot_ip: str | None = Field(None, description="真机控箱 IP；可空=用侧栏会话")
+
+
 class Ec616HilExportGateBody(BaseModel):
     """R4 white-box: call Planner export with tightened TT limits; expect 409."""
 
@@ -875,6 +886,60 @@ def create_app(
             "commands": cmds,
             "note": note,
         }
+
+    @app.get("/api/ec616/g2/catalog")
+    def ec616_g2_catalog() -> dict[str, Any]:
+        """G2 Client-side scenario catalog (mirrors Planner G2)."""
+        from arm_client.g2_scenarios import catalog
+
+        return catalog()
+
+    @app.post("/api/ec616/g2/run-scenario")
+    def ec616_g2_run_scenario(body: Ec616G2ScenarioBody) -> dict[str, Any]:
+        """G2: inject + capture observed_states for Planner analyze."""
+        from arm_client.g2_scenarios import run_g2_scenario
+
+        reuse = None
+        robot_ip = body.robot_ip or None
+        if not body.dry_run:
+            try:
+                from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+                mon = get_robot_monitor()
+                st = mon.status()
+                if st.get("connected"):
+                    try:
+                        reuse = mon.borrow_executor()
+                    except RobotMonitorError as exc:
+                        raise HTTPException(
+                            status_code=400,
+                            detail={"code": exc.code, "message": exc.message},
+                        ) from exc
+                    if not robot_ip:
+                        robot_ip = st.get("robot_ip")
+                elif not robot_ip:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={
+                            "code": "not_connected",
+                            "message": "真机 G2 注入请先侧栏连接，或填写 robot_ip",
+                        },
+                    )
+            except HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        out = run_g2_scenario(
+            scenario_id=body.scenario_id,
+            commands=list(body.commands),
+            dry_run=body.dry_run,
+            robot_ip=robot_ip,
+            executor=reuse,
+        )
+        if out.get("error") and not out.get("materials"):
+            raise HTTPException(status_code=400, detail=out.get("error"))
+        return out
 
     @app.post("/api/ec616/hil/export-gate")
     def ec616_hil_export_gate(body: Ec616HilExportGateBody) -> dict[str, Any]:

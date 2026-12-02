@@ -747,16 +747,23 @@ def run_ec616_pull_commands(
                             abs(float(q[i]) - float(q_now[i])) for i in range(6)
                         )
                         if seed_peak > math.radians(max_d) + 1e-9:
-                            raise Ec616ExecutorError(
-                                MAX_DELTA.lower(),
-                                (
-                                    f"轨迹起点与当前位姿差 "
-                                    f"{math.degrees(seed_peak):.2f}° > "
-                                    f"max_delta={max_d}°。"
-                                    "上次执行后臂多在终点；请用侧栏「同步起点」"
-                                    "后重新规划并导出，或先回到规划起点再执行。"
-                                ),
-                            )
+                            if dry_run:
+                                # Software HIL has no live pose — snap virtual
+                                # arm to traj head so inject demos are usable.
+                                with ex._lock:
+                                    ex._last_cmd_rad = list(q)
+                                    q_now = list(q)
+                            else:
+                                raise Ec616ExecutorError(
+                                    MAX_DELTA.lower(),
+                                    (
+                                        f"轨迹起点与当前位姿差 "
+                                        f"{math.degrees(seed_peak):.2f}° > "
+                                        f"max_delta={max_d}°。"
+                                        "上次执行后臂多在终点；请用侧栏「同步起点」"
+                                        "后重新规划并导出，或先回到规划起点再执行。"
+                                    ),
+                                )
                         ex.write_joints_rad(q_now)
                         last_write_wall = time.perf_counter()
                         # Accel ramp + monitor lag need longer grace than one TT tick.
