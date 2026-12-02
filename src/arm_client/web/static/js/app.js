@@ -844,7 +844,20 @@
     return html;
   }
 
+  function isG2InjectPayload(payload) {
+    return !!(
+      payload &&
+      typeof payload === "object" &&
+      payload.materials &&
+      typeof payload.materials === "object" &&
+      (payload.materials.scenario_id ||
+        payload.primary_expect != null ||
+        payload.scenario)
+    );
+  }
+
   function isEc616PullPayload(payload) {
+    if (isG2InjectPayload(payload)) return false;
     return !!(
       payload &&
       typeof payload === "object" &&
@@ -852,6 +865,77 @@
       typeof payload.execution === "object" &&
       (Array.isArray(payload.execution.measured) || payload.execution.stop_reason)
     );
+  }
+
+  function visualizeG2Inject(payload, call) {
+    const ex = payload.execution || {};
+    const mats = payload.materials || {};
+    const sc = payload.scenario || {};
+    const stop = ex.stop_reason || mats.stop_reason || "—";
+    const expect = payload.primary_expect || (sc.expect && sc.expect[0]) || "—";
+    // G2: execution failing with the expected fault IS the pass condition.
+    const ok = payload.ok === true || payload.primary_hit === true;
+    const sid = mats.scenario_id || sc.id || "—";
+    let html = "";
+    html += `<div class="r1-verdict ${ok ? "ok" : "fail"}">`;
+    html += `<div class="r1-verdict-title">${
+      ok ? "G2 注入通过（失败即成功）" : "G2 注入未通过"
+    } · 期望 ${escapeHtml(String(expect))} · 实际 ${escapeHtml(String(stop))}</div>`;
+    html += `<div class="r1-verdict-sub">剧本 ${escapeHtml(String(sid))} · ${
+      mats.dry_run !== false ? "dry_run（软件注入）" : "live"
+    } · enable/watchdog/reconnect/限幅/急停均同：打出目标停因才算过</div>`;
+    html += `</div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} g2/run-scenario`));
+    chips.push(chip(`scenario=${sid}`, ok ? "ok" : "fail"));
+    chips.push(chip(`stop=${stop}`, ok ? "ok" : "fail"));
+    chips.push(
+      chip(
+        `exec.ok=${ex.ok === true}`,
+        ex.ok === true ? "fail" : ok ? "ok" : ""
+      )
+    );
+    if (payload.primary_hit != null)
+      chips.push(chip(`primary_hit=${payload.primary_hit}`, ok ? "ok" : "fail"));
+    if (Array.isArray(mats.observed_states) && mats.observed_states.length)
+      chips.push(chip(`states:${mats.observed_states.length}`));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+    if (payload.ui_blurb)
+      html += `<p class="muted">${escapeHtml(String(payload.ui_blurb))}</p>`;
+    if (Array.isArray(mats.observed_states) && mats.observed_states.length) {
+      html +=
+        `<div class="subhead">observed_states</div><div class="r1-faults">` +
+        mats.observed_states
+          .map(function (s) {
+            return `<code>${escapeHtml(String(s))}</code>`;
+          })
+          .join(" ") +
+        `</div>`;
+    }
+    if (Array.isArray(mats.log_events) && mats.log_events.length) {
+      html +=
+        `<div class="subhead">log_events</div><div class="r1-faults">` +
+        mats.log_events
+          .map(function (s) {
+            return `<code>${escapeHtml(String(s))}</code>`;
+          })
+          .join(" ") +
+        `</div>`;
+    }
+    if (Array.isArray(ex.faults) && ex.faults.length) {
+      html +=
+        `<div class="subhead">执行故障（期望出现）</div><div class="r1-faults">` +
+        ex.faults
+          .map(function (f) {
+            return `<code>${escapeHtml(String(f))}</code>`;
+          })
+          .join(" ") +
+        `</div>`;
+    }
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
   }
 
   function trackingReportOf(payload) {
@@ -1089,6 +1173,7 @@
   }
 
   function visualizePayload(payload, call) {
+    if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
     if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
 
     const chips = [];
@@ -2412,11 +2497,13 @@
       (selectedRecipeStep && recipeResults[selectedRecipeStep]) || null;
     $("docTitle").textContent = title;
     $("docBrief").textContent = ok
-      ? isEc616PullPayload(payload)
-        ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
-        : isPlanStepResult(selectedRecipeStep, payload)
-          ? "规划结果 · 三维画布播放路径/轨迹动画"
-          : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
+      ? isG2InjectPayload(payload)
+        ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过"
+        : isEc616PullPayload(payload)
+          ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+          : isPlanStepResult(selectedRecipeStep, payload)
+            ? "规划结果 · 三维画布播放路径/轨迹动画"
+            : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
       : "功能组合步骤失败";
     $("docDetails").classList.add("hidden");
     $("reqBox").classList.add("hidden");

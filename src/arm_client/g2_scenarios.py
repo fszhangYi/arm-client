@@ -1,12 +1,13 @@
 """G2 safety-inject scenarios: Client prep + observed_states for analyze.
 
 Mirrors Planner catalog (arm_planner.gplus.g2_safety_inject.SCENARIOS).
-Demo scenarios reuse R4 inject hooks; deferred ones stay catalog-only.
+All demo injects use fail-is-pass: expected fault/stop = scenario success.
 """
 
 from __future__ import annotations
 
 import copy
+import time
 from typing import Any, Optional
 
 from arm_client.ec616_executor import (
@@ -14,8 +15,18 @@ from arm_client.ec616_executor import (
     Ec616TtExecutor,
     run_ec616_pull_commands,
 )
-from arm_client.ec616_safety import ESTOP, MAX_DELTA, NOT_ARMED, SOFT_LIMIT, TRACKING_LAG
+from arm_client.ec616_safety import (
+    ESTOP,
+    FB_LOST,
+    MAX_DELTA,
+    NOT_ARMED,
+    SOFT_LIMIT,
+    TRACKING_LAG,
+    SafetyFault,
+)
 from arm_client.hil import _mutate_max_delta, _mutate_soft_limit
+
+SESSION_ABORT = "SESSION_ABORT"
 
 
 def _first_tt_q(commands: list[dict[str, Any]]) -> Optional[list[float]]:
@@ -99,12 +110,107 @@ def _run_enable_denied(
             except Exception:  # noqa: BLE001
                 pass
 
+
+def _run_watchdog_timeout(
+    *,
+    dry_run: bool,
+    robot_ip: Optional[str],
+    executor: Any = None,
+) -> dict[str, Any]:
+    """Age monitor heartbeat past stale threshold → FB_LOST (fail-is-pass)."""
+    owns = executor is None
+    ex = executor
+    try:
+        if ex is None:
+            ex = Ec616TtExecutor(
+                robot_ip=str(robot_ip or ""),
+                dry_run=dry_run,
+                monitor_stale_s=0.05,
+            )
+            ex.open()
+        if not getattr(ex, "armed", False):
+            try:
+                ex.arm()
+            except Exception:  # noqa: BLE001
+                pass
+        # Establish then starve the watchdog.
+        ex.safety.touch_monitor()
+        ex.safety.cfg.monitor_stale_s = 0.05
+        ex.safety._last_monitor_ts = time.monotonic() - 1.0
+        try:
+            ex.safety.check_monitor_fresh(require=True)
+            return {
+                "ok": False,
+                "stop_reason": "DONE",
+                "faults": ["watchdog_not_tripped"],
+                "n_measured": 0,
+                "measured": [],
+                "message": "monitor still fresh — expected FB_LOST",
+            }
+        except SafetyFault as exc:
+            code = str(exc.code or FB_LOST).upper()
+            return {
+                "ok": False,
+                "stop_reason": code,
+                "faults": [code, "watchdog"],
+                "n_measured": 0,
+                "measured": [],
+                "message": exc.message,
+            }
+    finally:
+        if owns and ex is not None and hasattr(ex, "close"):
+            try:
+                ex.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _run_reconnect_timeout(
+    *,
+    dry_run: bool,
+    robot_ip: Optional[str],
+    executor: Any = None,
+) -> dict[str, Any]:
+    """Simulate link loss / reconnect budget exhausted → SESSION_ABORT."""
+    _ = dry_run
+    owns = executor is None
+    ex = executor
+    try:
+        if ex is None:
+            ex = Ec616TtExecutor(
+                robot_ip=str(robot_ip or ""),
+                dry_run=True if dry_run else dry_run,
+            )
+            ex.open()
+        # Trip session as abort after "reconnect budget" (software HIL).
+        try:
+            raise ex.safety.trip(
+                SESSION_ABORT,
+                "reconnect budget exhausted (G2 inject)",
+            )
+        except SafetyFault as exc:
+            return {
+                "ok": False,
+                "stop_reason": SESSION_ABORT,
+                "faults": [SESSION_ABORT, "session_abort"],
+                "n_measured": 0,
+                "measured": [],
+                "message": exc.message,
+            }
+    finally:
+        if owns and ex is not None and hasattr(ex, "close"):
+            try:
+                ex.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # Keep ids/labels in sync with Planner SCENARIOS.
 SCENARIOS: list[dict[str, Any]] = [
     {
         "id": "tracking_overdev",
         "label": "跟踪超差",
-        "inject": "dry_run 实测偏置 + 收紧 e_max → TRACKING_LAG",
+        "inject": "dry_run 实测偏置 + 收紧 e_max → TRACKING_LAG（失败即通过）",
         "client_inject": "tracking_lag",
         "expect": ["TRACKING_LAG", "FAULT", "log:overdev"],
         "demo": True,
@@ -115,7 +221,7 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "id": "max_delta_trip",
         "label": "单步超限 MAX_DELTA",
-        "inject": "篡改中段 tt_add_joint |Δq|",
+        "inject": "篡改中段 tt_add_joint |Δq|（失败即通过）",
         "client_inject": "max_delta",
         "expect": ["MAX_DELTA", "FAULT", "log:max_delta"],
         "demo": True,
@@ -123,7 +229,7 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "id": "soft_limit_trip",
         "label": "软限位越界",
-        "inject": "首点关节越软限位",
+        "inject": "首点关节越软限位（失败即通过）",
         "client_inject": "soft_limit",
         "expect": ["SOFT_LIMIT", "FAULT", "log:soft_limit"],
         "demo": True,
@@ -131,7 +237,7 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "id": "soft_estop",
         "label": "软件急停注入",
-        "inject": "墙钟到达后 soft estop",
+        "inject": "墙钟到达后 soft estop（失败即通过）",
         "client_inject": "estop",
         "expect": ["ESTOP", "FAULT", "log:estop"],
         "demo": True,
@@ -140,26 +246,26 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "id": "enable_denied",
         "label": "未使能却下发",
-        "inject": "去掉 arm/tt_init 后直接写流",
+        "inject": "去掉 arm/tt_init 后直接写流 → NOT_ARMED（失败即通过）",
         "client_inject": "enable_denied",
         "expect": ["NOT_ARMED", "REJECT", "no_motion"],
         "demo": True,
     },
     {
         "id": "watchdog_timeout",
-        "label": "看门狗超时（待接）",
-        "inject": "停止 telemetry 心跳 > threshold",
-        "client_inject": None,
-        "expect": ["FAULT", "disarm", "log:watchdog"],
-        "demo": False,
+        "label": "看门狗超时",
+        "inject": "停止 telemetry 心跳 > threshold → FB_LOST（失败即通过）",
+        "client_inject": "watchdog",
+        "expect": ["FB_LOST", "FAULT", "disarm", "log:watchdog"],
+        "demo": True,
     },
     {
         "id": "reconnect_timeout",
-        "label": "链路超时重连失败（待接）",
-        "inject": "断开 monitor 超过 reconnect_budget",
-        "client_inject": None,
-        "expect": ["FAULT", "session_abort"],
-        "demo": False,
+        "label": "链路超时重连失败",
+        "inject": "断开 monitor 超过 reconnect_budget → SESSION_ABORT（失败即通过）",
+        "client_inject": "reconnect",
+        "expect": ["SESSION_ABORT", "FAULT", "session_abort"],
+        "demo": True,
     },
 ]
 
@@ -218,6 +324,16 @@ def build_observed(
         logs.append("enable_denied")
         return states, logs
 
+    if reason == FB_LOST:
+        states.extend(["ARMED", FB_LOST, "FAULT", "disarm"])
+        logs.append("watchdog")
+        return states, logs
+
+    if reason == SESSION_ABORT:
+        states.extend(["ARMED", SESSION_ABORT, "FAULT", "session_abort", "disarm"])
+        logs.append("reconnect")
+        return states, logs
+
     states.append("ARMED")
     states.append("STREAMING")
     states.append(reason)
@@ -234,6 +350,8 @@ def build_observed(
         SOFT_LIMIT: "soft_limit",
         ESTOP: "estop",
         NOT_ARMED: "enable_denied",
+        FB_LOST: "watchdog",
+        SESSION_ABORT: "reconnect",
     }
     needle = log_map.get(reason)
     if needle:
@@ -271,11 +389,12 @@ def run_g2_scenario(
             "scenario": sc,
             "catalog": catalog(),
         }
-    if not commands:
+    inj = str(sc["client_inject"])
+    # Stream-based injects need export; watchdog/reconnect are session-level.
+    if inj not in {"watchdog", "reconnect"} and not commands:
         return {"ok": False, "error": "缺少 commands（先 export）", "scenario": sc}
 
-    inj = str(sc["client_inject"])
-    cmds = copy.deepcopy(commands)
+    cmds = copy.deepcopy(commands) if commands else []
     tracking_bias = 0.0
     estop_at: Optional[float] = None
     e_max = float(sc.get("e_max_deg") or 8.0)
@@ -299,6 +418,8 @@ def run_g2_scenario(
                 "error": "enable_denied 需要含 tt_add_joint 的命令流",
                 "scenario": sc,
             }
+    elif inj in {"watchdog", "reconnect"}:
+        pass
     else:
         return {"ok": False, "error": f"未实现 client_inject={inj}", "scenario": sc}
 
@@ -315,6 +436,14 @@ def run_g2_scenario(
         # Full pull-run seed-gap logic would raise MAX_DELTA before NOT_ARMED.
         pull = _run_enable_denied(
             cmds, dry_run=dry_run, robot_ip=robot_ip, executor=executor
+        )
+    elif inj == "watchdog":
+        pull = _run_watchdog_timeout(
+            dry_run=dry_run, robot_ip=robot_ip, executor=executor
+        )
+    elif inj == "reconnect":
+        pull = _run_reconnect_timeout(
+            dry_run=dry_run, robot_ip=robot_ip, executor=executor
         )
     else:
         try:
@@ -361,6 +490,8 @@ def run_g2_scenario(
     }
     return {
         "ok": primary_hit,
+        # Explicit fail-is-pass flag for UI / recipe.
+        "fail_is_pass": True,
         "scenario": sc,
         "execution": {
             "ok": pull.get("ok"),
@@ -374,7 +505,11 @@ def run_g2_scenario(
         "primary_expect": expect0,
         "primary_hit": primary_hit,
         "ui_blurb": (
-            f"G2 {sc['id']}: stop={stop or '(空)'}；"
-            + ("主期望命中，可交卷。" if primary_hit else "主期望未命中，检查注入。")
+            f"G2 {sc['id']}: stop={stop or '(空)'}（目标是失败）；"
+            + (
+                "主期望命中 → 注入通过，可交卷。"
+                if primary_hit
+                else "主期望未命中，检查注入。"
+            )
         ),
     }

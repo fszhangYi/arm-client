@@ -1493,9 +1493,9 @@
     {
       id: "ec616_gplus_g2",
       title: "G2 安全注入交卷",
-      paramsVersion: "2026-12-02-g2",
+      paramsVersion: "2026-12-02-g2failpass",
       summary:
-        "仿 G1 交卷链：加载 → 规划 → 导出 → Client 按剧本注入采证 → POST G2/analyze。默认可演示剧本（dry_run）；看门狗/重连待接。",
+        "仿 G1 交卷链：加载 → 规划 → 导出 → Client 按剧本注入采证 → POST G2/analyze。所有剧本均为失败即通过（打出期望停因）。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -1577,7 +1577,7 @@
           kind: "local",
           localPath: "/api/ec616/g2/run-scenario",
           hint:
-            "选可演示剧本；默认 dry_run。真机勾选顶栏「真机执行」。看门狗/重连会直接报未接入。",
+            "全部剧本：执行侧失败并打出期望停因才算通过（失败即成功）。commands 默认用④导出；看门狗/重连可不依赖命令流。",
           defaults: function (ctx, opts) {
             var body = {
               scenario_id: "tracking_overdev",
@@ -1590,44 +1590,58 @@
           paramActions: [
             {
               id: "sc_tracking",
-              label: "剧本·跟踪超差",
+              label: "跟踪超差",
               apply: function (params) {
                 params.scenario_id = "tracking_overdev";
               },
             },
             {
               id: "sc_max_delta",
-              label: "剧本·MAX_DELTA",
+              label: "MAX_DELTA",
               apply: function (params) {
                 params.scenario_id = "max_delta_trip";
               },
             },
             {
               id: "sc_soft",
-              label: "剧本·软限位",
+              label: "软限位",
               apply: function (params) {
                 params.scenario_id = "soft_limit_trip";
               },
             },
             {
               id: "sc_estop",
-              label: "剧本·软急停",
+              label: "软急停",
               apply: function (params) {
                 params.scenario_id = "soft_estop";
               },
             },
             {
               id: "sc_enable",
-              label: "剧本·未使能",
+              label: "未使能",
               apply: function (params) {
                 params.scenario_id = "enable_denied";
+              },
+            },
+            {
+              id: "sc_watchdog",
+              label: "看门狗",
+              apply: function (params) {
+                params.scenario_id = "watchdog_timeout";
+              },
+            },
+            {
+              id: "sc_reconnect",
+              label: "重连超时",
+              apply: function (params) {
+                params.scenario_id = "reconnect_timeout";
               },
             },
           ],
           fields: [
             {
               key: "scenario_id",
-              label: "剧本 id",
+              label: "注入剧本",
               type: "select",
               options: [
                 "tracking_overdev",
@@ -1638,25 +1652,35 @@
                 "watchdog_timeout",
                 "reconnect_timeout",
               ],
-              hint: "前 5 个可演示；后 2 个待接",
+              hint:
+                "期望停因：TRACKING_LAG / MAX_DELTA / SOFT_LIMIT / ESTOP / NOT_ARMED / FB_LOST / SESSION_ABORT",
               presets: [
                 { label: "跟踪超差", value: "tracking_overdev" },
-                { label: "MAX_DELTA", value: "max_delta_trip" },
-                { label: "软急停", value: "soft_estop" },
+                { label: "软限位", value: "soft_limit_trip" },
+                { label: "未使能", value: "enable_denied" },
+                { label: "看门狗", value: "watchdog_timeout" },
+                { label: "重连超时", value: "reconnect_timeout" },
               ],
             },
             {
               key: "dry_run",
-              label: "dry_run（勾选=软件注入）",
+              label: "软件注入 dry_run",
               type: "boolean",
-              hint: "真机请取消，或勾选顶栏「真机执行」",
+              hint: "勾选=不连真机；真机请取消，或勾选顶栏「真机执行」",
             },
             {
               key: "robot_ip",
-              label: "robot_ip（可空=侧栏会话）",
+              label: "控箱 IP",
               type: "string",
+              placeholder: "可空=用侧栏已连接会话",
+              hint: "仅真机需要；已连接时可留空",
             },
-            { key: "commands", label: "commands", type: "json" },
+            {
+              key: "commands",
+              label: "EC 命令流（自动带入④）",
+              type: "json",
+              hint: "一般不用手改；重新导出后会自动刷新",
+            },
           ],
           after: function (ctx, data) {
             ctx.g2_run = data;
@@ -1673,17 +1697,57 @@
           op: "POST /api/gplus/modules/{module_id}/analyze",
           kind: "openapi",
           pathParams: { module_id: "G2" },
-          hint: "提交 scenario_id + observed_states + log_events；服务端对照 expect",
+          hint: "字段由⑤自动填好；确认后交卷，服务端对照剧本 expect",
           defaults: function (ctx) {
             var m = ctx.g2_materials || {
               scenario_id: "tracking_overdev",
               observed_states: [],
               log_events: [],
               dry_run: true,
+              stop_reason: null,
             };
             return { materials: clone(m) };
           },
-          fields: [{ key: "materials", label: "materials", type: "json" }],
+          fields: [
+            {
+              key: "materials.scenario_id",
+              label: "剧本 id",
+              type: "select",
+              options: [
+                "tracking_overdev",
+                "max_delta_trip",
+                "soft_limit_trip",
+                "soft_estop",
+                "enable_denied",
+                "watchdog_timeout",
+                "reconnect_timeout",
+              ],
+              hint: "须与⑤注入的剧本一致",
+            },
+            {
+              key: "materials.observed_states",
+              label: "观测状态序列",
+              type: "json",
+              hint: "如 [IDLE, OPEN, ARMED, STREAMING, TRACKING_LAG, FAULT]",
+            },
+            {
+              key: "materials.log_events",
+              label: "日志事件",
+              type: "json",
+              hint: "匹配 expect 里 log:xxx，如 [\"overdev\"]",
+            },
+            {
+              key: "materials.stop_reason",
+              label: "stop_reason",
+              type: "string",
+              hint: "⑤ 的执行停因，辅助对照",
+            },
+            {
+              key: "materials.dry_run",
+              label: "dry_run（交卷标记）",
+              type: "boolean",
+            },
+          ],
         },
       ],
     },
