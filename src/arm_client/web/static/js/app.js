@@ -1170,6 +1170,67 @@
     return html;
   }
 
+  function isG7SegmentPayload(payload) {
+    return !!(
+      payload &&
+      (payload.module_id === "G7" ||
+        (payload.report &&
+          (payload.report.contract_version || payload.report.version) &&
+          Array.isArray(payload.report.sequence) &&
+          payload.report.approach))
+    );
+  }
+
+  function visualizeG7Segments(payload, call) {
+    const rep = payload.report || {};
+    const gate = String(rep.gate || (payload.ok ? "PASS" : "FAIL"));
+    const passGate = gate === "PASS" || gate === "TEMPLATE";
+    let html = `<div class="r1-verdict ${
+      passGate ? "ok" : "fail"
+    }">`;
+    html += `<div class="r1-verdict-title">G7 段模板 ${escapeHtml(gate)}</div>`;
+    html += `<div class="muted">${escapeHtml(rep.ui_blurb || payload.error || "")}</div></div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G7/run`));
+    chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
+    const ver = rep.contract_version || rep.version;
+    if (ver) chips.push(chip(`contract=${ver}`, "ok"));
+    if (rep.approach_blend != null)
+      chips.push(chip(`blend=${Number(rep.approach_blend).toFixed(2)}`));
+    const sum = rep.summary || {};
+    if (sum.n_legs != null)
+      chips.push(chip(`legs ${sum.n_ok || 0}/${sum.n_legs}`));
+    if (sum.n_merged_waypoints != null)
+      chips.push(chip(`merged_wp=${sum.n_merged_waypoints}`));
+    if (sum.store && sum.store.timed)
+      chips.push(chip("timed=yes", "ok"));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+    const legs = Array.isArray(rep.legs) ? rep.legs : [];
+    if (legs.length) {
+      html += tableFromArray(
+        legs.map(function (L, i) {
+          return {
+            i: i,
+            id: L.id,
+            ok: L.ok === true ? "✓" : L.ok === false ? "✗" : "",
+            wp: L.n_waypoints != null ? L.n_waypoints : L.n_path || "",
+            seed: L.seed_used != null ? L.seed_used : "",
+            msg: L.message || "",
+          };
+        }),
+        "g7_legs"
+      );
+    }
+    if (Array.isArray(rep.sequence) && rep.sequence.length) {
+      html += `<div class="subhead">sequence</div><div class="viz-chips">`;
+      rep.sequence.forEach(function (s) {
+        html += chip(String(s));
+      });
+      html += `</div>`;
+    }
+    return html;
+  }
+
   function visualizeG3Gate(payload, call) {
     const rep = payload.report || {};
     const gate = String(rep.gate || (payload.ok ? "PASS" : "REJECT"));
@@ -1547,6 +1608,7 @@
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
     if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
+    if (isG7SegmentPayload(payload)) return visualizeG7Segments(payload, call);
     if (isG6DiagnosePayload(payload)) return visualizeG6Diagnose(payload, call);
     if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);
     if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);

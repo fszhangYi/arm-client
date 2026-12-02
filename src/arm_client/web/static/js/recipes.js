@@ -3063,6 +3063,195 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g7",
+      title: "G7 接近/撤离段模板",
+      paramsVersion: "2026-12-02-g7",
+      summary:
+        "服务端段模板：空场景短段 → G7 生成接近/过程/撤离并分段规划合并 → 导出契约带 contract_version。差在可复用工艺段，不是 MES。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G7 请保持 elite_ec616",
+            },
+          ],
+          after: function (ctx) {
+            ctx.start_q = clone(EC616_R3_START);
+            ctx.goal_q = clone(EC616_R3_GOAL);
+          },
+        },
+        {
+          id: "scene",
+          title: "② 应用空场景",
+          op: "POST /api/scene/catalog/apply",
+          kind: "openapi",
+          hint: "短段演示用 empty，避免墙挡接近/撤离",
+          defaults: {
+            scene_id: "empty",
+            persist: true,
+            apply_default_pose: false,
+          },
+          fields: [
+            {
+              key: "scene_id",
+              label: "场景",
+              type: "select",
+              options: EC616_G4_SCENES,
+            },
+          ],
+        },
+        {
+          id: "g7_run",
+          title: "③ G7 生成并分段规划",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G7" },
+          expectBodyOk: true,
+          hint: "approach→process→retreat；plan_segments+store_merged 合并为可导出轨迹",
+          defaults: function (ctx) {
+            return {
+              params: {
+                start_q: ctx.start_q || clone(EC616_R3_START),
+                goal_q: ctx.goal_q || clone(EC616_R3_GOAL),
+                approach_blend: 0.15,
+                plan_segments: true,
+                store_merged: true,
+                algorithm: "bi_rrt",
+                seed: 7,
+                timeout_s: 60,
+                max_iterations: 8000,
+                path_optimize: true,
+              },
+            };
+          },
+          fields: [
+            {
+              key: "params.start_q",
+              label: "过程起点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "R3 短段起点", value: clone(EC616_R3_START) },
+              ],
+            },
+            {
+              key: "params.goal_q",
+              label: "过程终点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "R3 短段终点", value: clone(EC616_R3_GOAL) },
+              ],
+            },
+            {
+              key: "params.approach_blend",
+              label: "接近/撤离比例",
+              type: "number",
+              step: 0.05,
+              min: 0.02,
+              max: 0.45,
+              presets: [
+                { label: "0.15", value: 0.15 },
+                { label: "0.25", value: 0.25 },
+              ],
+            },
+            {
+              key: "params.plan_segments",
+              label: "分段规划",
+              type: "boolean",
+            },
+            {
+              key: "params.store_merged",
+              label: "合并写入 last 轨迹",
+              type: "boolean",
+              hint: "开=可供下一步导出",
+            },
+            {
+              key: "params.seed",
+              label: "seed",
+              type: "number",
+            },
+            {
+              key: "params.timeout_s",
+              label: "单段 timeout_s",
+              type: "number",
+              step: 5,
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g7_run = p;
+            var rep = (p && p.report) || {};
+            if (String(rep.gate || "") !== "PASS")
+              throw new Error(
+                "期望 gate=PASS，得到 " +
+                  (rep.gate || "?") +
+                  " · " +
+                  (rep.ui_blurb || "")
+              );
+            if (String(rep.contract_version || rep.version || "") !== "g7.segment.v1")
+              throw new Error(
+                "期望 contract_version=g7.segment.v1，得到 " +
+                  (rep.contract_version || rep.version || "?")
+              );
+          },
+        },
+        {
+          id: "g7_export",
+          title: "④ 导出契约（含版本号）",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          expectBodyOk: true,
+          hint: "应带 contract_version=g7.segment.v1",
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: false,
+            tt_t: 0.008,
+            max_delta_deg: 2.0,
+            stream_max_rad_s: 0.5,
+          },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "适配器",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            {
+              key: "require_executable",
+              label: "强制可执行门禁",
+              type: "boolean",
+              hint: "演示默认可关；产线建议开",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g7_export = p;
+            if (!p || p.ok === false)
+              throw new Error((p && p.error) || "导出失败");
+            if (String(p.contract_version || "") !== "g7.segment.v1")
+              throw new Error(
+                "导出缺少 contract_version=g7.segment.v1，得到 " +
+                  (p.contract_version || "无")
+              );
+            if (!(p.n_commands > 0))
+              throw new Error("导出 commands 为空（G7 是否 store_merged？）");
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
