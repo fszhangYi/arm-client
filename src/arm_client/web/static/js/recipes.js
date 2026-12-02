@@ -3346,9 +3346,9 @@
     {
       id: "ec616_gplus_g9",
       title: "G9 TOPP 重赋时插件",
-      paramsVersion: "2026-12-02-g9b",
+      paramsVersion: "2026-12-02-g9c",
       summary:
-        "旁路插件：规划固定几何 → G9 TOPP-lite（profile/峰值/可执行性）→ 白盒报告 → 可选 restore 基线。不改路径，无力矩；勿与 R9 CHOMP 混淆。",
+        "旁路插件：规划固定几何 → TOPP-lite → TOPP-torque 对比（力矩可行化）→ 白盒报告 → restore。几何不变；勿与 R9 CHOMP 混淆。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -3542,6 +3542,91 @@
               throw new Error("期望报告含 peaks.qd_max_rad_s");
             if (!rep.baseline_snapshotted && !rep.compare_only)
               throw new Error("期望 baseline_snapshotted=true（供 restore）");
+          },
+        },
+        {
+          id: "g9_topp_torque",
+          title: "④b TOPP-torque 力矩可行化",
+          op: "POST /api/plan/topp-retime",
+          kind: "openapi",
+          expectBodyOk: true,
+          hint:
+            "method=topp_torque；compare_only 对比 lite 时长；urdf 对角动力学默认可干跑",
+          defaults: {
+            compare_only: true,
+            snapshot_baseline: false,
+            store: false,
+            profile: "demo",
+            method: "topp_torque",
+            dynamics_source: "urdf",
+            tau_max: 35,
+            check_executable: false,
+            verify_collision: false,
+          },
+          fields: [
+            {
+              key: "method",
+              label: "赋时方法",
+              type: "select",
+              options: ["topp_torque", "topp_lite"],
+            },
+            {
+              key: "dynamics_source",
+              label: "动力学来源",
+              type: "select",
+              options: ["urdf", "identified"],
+              hint: "identified 需先 G11 落盘；干跑用 urdf",
+            },
+            {
+              key: "tau_max",
+              label: "tau_max (Nm)",
+              type: "number",
+              step: 1,
+            },
+            {
+              key: "compare_only",
+              label: "仅对比不覆盖",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g9_topp_torque = p;
+            var rep = (p && p.report) || {};
+            var gate = String(rep.gate || "");
+            if (gate !== "PASS" && gate !== "WARN")
+              throw new Error(
+                "TOPP-torque 期望 PASS/WARN，得到 " +
+                  gate +
+                  " · " +
+                  (rep.ui_blurb || "")
+              );
+            if (String(rep.method || "") !== "topp_torque")
+              throw new Error("期望 method=topp_torque");
+            if (rep.peak_tau_max_nm == null)
+              throw new Error("期望 peak_tau_max_nm");
+            var liteDur =
+              ctx.g9_topp &&
+              ctx.g9_topp.report &&
+              ctx.g9_topp.report.duration_after_s;
+            var torqueDur = rep.duration_after_s;
+            if (liteDur > 0 && torqueDur > 0 && torqueDur < liteDur * 0.99)
+              throw new Error(
+                "期望 TOPP-torque 不短于 lite（" +
+                  torqueDur +
+                  " < " +
+                  liteDur +
+                  "）"
+              );
+            ctx.g9_duration_hint =
+              "lite=" +
+              (liteDur != null ? Number(liteDur).toFixed(3) : "?") +
+              "s · torque=" +
+              Number(torqueDur).toFixed(3) +
+              "s · peak|τ|=" +
+              Number(rep.peak_tau_max_nm).toFixed(2) +
+              "Nm · scale=" +
+              (rep.scale_factor != null ? rep.scale_factor : rep.topp && rep.topp.scale_factor);
           },
         },
         {

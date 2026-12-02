@@ -1274,6 +1274,11 @@
     chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
     const plugin = rep.plugin || payload.plugin;
     if (plugin) chips.push(chip(String(plugin), "ok"));
+    const toppMethod =
+      rep.method ||
+      (rep.topp && rep.topp.method) ||
+      (rep.baseline && rep.baseline.method);
+    if (toppMethod) chips.push(chip(`method=${toppMethod}`, "ok"));
     if (rep.profile) chips.push(chip(`profile=${rep.profile}`, "ok"));
     if (rep.geometry_fixed) chips.push(chip("geometry=fixed", "ok"));
     if (rep.compare_only) chips.push(chip("compare_only", "ok"));
@@ -1303,6 +1308,39 @@
       chips.push(chip(`peak|qd|=${Number(peaks.qd_max_rad_s).toFixed(3)}`));
     if (peaks.qdd_max_rad_s2 != null)
       chips.push(chip(`peak|qdd|=${Number(peaks.qdd_max_rad_s2).toFixed(3)}`));
+    const peakTau =
+      peaks.peak_tau_max_nm != null
+        ? peaks.peak_tau_max_nm
+        : rep.peak_tau_max_nm != null
+          ? rep.peak_tau_max_nm
+          : rep.topp && rep.topp.peak_tau_max_nm != null
+            ? rep.topp.peak_tau_max_nm
+            : null;
+    if (peakTau != null)
+      chips.push(
+        chip(
+          `peak|tau|=${Number(peakTau).toFixed(2)}Nm`,
+          peaks.torque_ok === false || rep.torque_ok === false ? "fail" : "ok"
+        )
+      );
+    const tauLim =
+      rep.tau_max != null
+        ? rep.tau_max
+        : rep.topp && rep.topp.tau_max != null
+          ? rep.topp.tau_max
+          : peaks.tau_max;
+    if (Array.isArray(tauLim) && tauLim.length)
+      chips.push(
+        chip(
+          `tau_max=${Number(tauLim[0]).toFixed(0)}${tauLim.length > 1 ? "…" : ""}Nm`
+        )
+      );
+    else if (typeof tauLim === "number")
+      chips.push(chip(`tau_max=${Number(tauLim).toFixed(0)}Nm`));
+    if (rep.torque_ok === true || peaks.torque_ok === true)
+      chips.push(chip("torque=ok", "ok"));
+    else if (rep.torque_ok === false || peaks.torque_ok === false)
+      chips.push(chip("torque=fail", "fail"));
     if (rep.n_waypoints != null) chips.push(chip(`wp=${rep.n_waypoints}`));
     const ver = (rep.verify || {}).ok;
     if (ver === true) chips.push(chip("collision=ok", "ok"));
