@@ -1245,6 +1245,11 @@ input, select {
 .recipe-params input.recipe-field-input[type="checkbox"] {
   width: auto; align-self: flex-start;
 }
+.recipe-params select.recipe-field-input[multiple] {
+  min-height: 88px;
+  padding: 4px 6px;
+  line-height: 1.45;
+}
 .recipe-params textarea.recipe-field-input,
 .recipe-params .recipe-param-json {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

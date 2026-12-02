@@ -868,6 +868,101 @@
     );
   }
 
+  function isG4BenchPayload(payload) {
+    return !!(
+      payload &&
+      typeof payload === "object" &&
+      (payload.module_id === "G4" ||
+        (payload.report &&
+          Array.isArray(payload.report.trials) &&
+          payload.report.summary &&
+          payload.report.thresholds))
+    );
+  }
+
+  function visualizeG4Bench(payload, call) {
+    const rep = payload.report || {};
+    const sum = rep.summary || {};
+    const thr = rep.thresholds || {};
+    const gate = String(rep.gate || (payload.ok ? "PASS" : "FAIL"));
+    const passGate = gate === "PASS";
+    let html = "";
+    html += `<div class="r1-verdict ${passGate ? "ok" : "fail"}">`;
+    html += `<div class="r1-verdict-title">G4 跑分 ${escapeHtml(gate)}</div>`;
+    html += `<div class="r1-verdict-sub">${escapeHtml(
+      String(rep.ui_blurb || payload.error || "")
+    )}</div>`;
+    html += `</div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G4/run`));
+    chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
+    if (sum.success_rate != null)
+      chips.push(
+        chip(
+          `success=${(Number(sum.success_rate) * 100).toFixed(1)}%`,
+          thr.gate_success_rate === false ? "fail" : "ok"
+        )
+      );
+    if (sum.p95_plan_time_s != null)
+      chips.push(
+        chip(
+          `p95=${Number(sum.p95_plan_time_s).toFixed(2)}s`,
+          thr.gate_p95 === false ? "fail" : "ok"
+        )
+      );
+    chips.push(
+      chip(`trials=${sum.n_ok != null ? sum.n_ok + "/" + sum.n_trials : "—"}`)
+    );
+    if (sum.check_executable != null)
+      chips.push(chip(`G3=${!!sum.check_executable}`));
+    if (thr.success_rate_min != null)
+      chips.push(chip(`min≥${thr.success_rate_min}`));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+
+    const fails = rep.fail_counts || {};
+    const failEntries = Object.keys(fails).filter(function (k) {
+      return Number(fails[k]) > 0;
+    });
+    if (failEntries.length) {
+      html +=
+        `<div class="subhead">失败分类</div><div class="r1-faults">` +
+        failEntries
+          .map(function (k) {
+            return `<code>${escapeHtml(String(k))}:${fails[k]}</code>`;
+          })
+          .join(" ") +
+        `</div>`;
+    }
+
+    const trials = Array.isArray(rep.trials) ? rep.trials : [];
+    if (trials.length) {
+      html += tableFromArray(
+        trials.map(function (t, i) {
+          return {
+            i: i,
+            scene: t.scene_id,
+            pair: t.pose_pair_id || "",
+            ok: t.ok === true ? "✓" : "✗",
+            time_s:
+              t.plan_time_s != null ? Number(t.plan_time_s).toFixed(3) : "",
+            wp: t.n_waypoints != null ? t.n_waypoints : "",
+            len:
+              t.path_length != null ? Number(t.path_length).toFixed(3) : "",
+            turns: t.n_turns != null ? t.n_turns : "",
+            fail: t.fail_class || "",
+            gate: t.gate || "",
+          };
+        }),
+        "trials"
+      );
+    }
+
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
+  }
+
   function visualizeG3Gate(payload, call) {
     const rep = payload.report || {};
     const gate = String(rep.gate || (payload.ok ? "PASS" : "REJECT"));
@@ -1244,6 +1339,7 @@
 
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
+    if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);
     if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);
     if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
 
@@ -1972,6 +2068,77 @@
   function setStepParamObj(stepId, obj) {
     const rid = ensureRecipeParamBucket();
     recipeParamsStore[rid][stepId] = obj;
+    if (stepId === "g4_bench") syncG4FollowersFromBench({ rerender: true });
+  }
+
+  const G4_SHARED_PARAM_KEYS = [
+    "scene_ids",
+    "n_repeats",
+    "timeout_s",
+    "check_executable",
+    "profile_id",
+  ];
+  let _g4FollowerRerenderTimer = null;
+
+  /** Copy G4 shared fields from ② into ③/④ store (+ optional live form refresh). */
+  function syncG4FollowersFromBench(opts) {
+    opts = opts || {};
+    const recipe = currentRecipe();
+    if (!recipe || recipe.id !== "ec616_gplus_g4") return;
+    const rid = ensureRecipeParamBucket();
+    const bench = recipeParamsStore[rid].g4_bench;
+    if (!bench || typeof bench !== "object") return;
+    const src = bench.params || {};
+    recipeCtx.g4_scene_ids = src.scene_ids;
+    recipeCtx.g4_n_repeats = src.n_repeats;
+    recipeCtx.g4_timeout_s = src.timeout_s;
+    recipeCtx.g4_check_executable = src.check_executable;
+    recipeCtx.g4_profile_id = src.profile_id;
+    ["g4_reject", "g4_pass_again"].forEach(function (sid) {
+      const step = (recipe.steps || []).find(function (s) {
+        return s.id === sid;
+      });
+      if (!step) return;
+      let dest = recipeParamsStore[rid][sid];
+      if (!dest) {
+        dest = Recipes
+          ? Recipes.resolveParams(step, recipeCtx, recipeOpts(), null)
+          : {};
+        recipeParamsStore[rid][sid] = dest;
+      }
+      if (!dest.params) dest.params = {};
+      G4_SHARED_PARAM_KEYS.forEach(function (k) {
+        if (src[k] === undefined) return;
+        try {
+          dest.params[k] = JSON.parse(JSON.stringify(src[k]));
+        } catch (e) {
+          dest.params[k] = src[k];
+        }
+      });
+    });
+    if (!opts.rerender) return;
+    if (_g4FollowerRerenderTimer) clearTimeout(_g4FollowerRerenderTimer);
+    _g4FollowerRerenderTimer = setTimeout(function () {
+      _g4FollowerRerenderTimer = null;
+      rerenderG4FollowerEditors();
+    }, 80);
+  }
+
+  function rerenderG4FollowerEditors() {
+    const host = $("recipeSteps");
+    const recipe = currentRecipe();
+    if (!host || !recipe) return;
+    ["g4_reject", "g4_pass_again"].forEach(function (sid) {
+      const step = (recipe.steps || []).find(function (s) {
+        return s.id === sid;
+      });
+      const row = host.querySelector(
+        '.recipe-step[data-step-id="' + sid + '"]'
+      );
+      if (!step || !row) return;
+      const paramHost = row.querySelector(".recipe-param-host");
+      if (paramHost) renderStepParamEditor(step, paramHost);
+    });
   }
 
   /** Fresh defaults (ctx-aware) + non-nullish user edits → request body. */
@@ -2096,6 +2263,10 @@
       hostEl.innerHTML =
         '<p class="muted recipe-param-empty">本步无请求体（GET）。</p>';
       return;
+    }
+    // Opening ③/④: pull latest scene/repeats from ② before painting.
+    if (step.id === "g4_reject" || step.id === "g4_pass_again") {
+      syncG4FollowersFromBench({ rerender: false });
     }
     const rid = ensureRecipeParamBucket();
     const mode = recipeParamMode[rid][step.id] || "form";
@@ -2236,6 +2407,46 @@
             setStepParamObj(step.id, params);
             syncRawFromObj();
           });
+        } else if (f.type === "multiselect") {
+          // Multi-select dropdown; empty selection → [] (G4: 空=全 catalog).
+          const selected = (function normalizeMulti(v) {
+            if (v == null || v === "") return [];
+            if (Array.isArray(v))
+              return v.map(String).map(function (s) {
+                return s.trim();
+              }).filter(Boolean);
+            return String(v)
+              .split(/[,;]/)
+              .map(function (s) {
+                return s.trim();
+              })
+              .filter(Boolean);
+          })(cur);
+          const optList = (f.options || []).map(String);
+          selected.forEach(function (s) {
+            if (s && optList.indexOf(s) < 0) optList.push(s);
+          });
+          input = document.createElement("select");
+          input.multiple = true;
+          input.size = Math.max(
+            3,
+            Math.min(optList.length || 3, f.size != null ? Number(f.size) : 6)
+          );
+          optList.forEach(function (opt) {
+            const o = document.createElement("option");
+            o.value = opt;
+            o.textContent = opt;
+            o.selected = selected.indexOf(opt) >= 0;
+            input.appendChild(o);
+          });
+          input.addEventListener("change", () => {
+            const vals = Array.from(input.selectedOptions).map(function (o) {
+              return o.value;
+            });
+            Recipes.setByPath(params, f.key, vals);
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
         } else if (f.type === "joints_deg") {
           // Edit degrees in the form; persist radians in the request body.
           input = document.createElement("textarea");
@@ -2300,13 +2511,16 @@
           if (f.max != null) input.max = String(f.max);
           if (f.placeholder) input.placeholder = String(f.placeholder);
           input.value = cur == null || cur === "" ? "" : String(cur);
-          input.addEventListener("change", () => {
+          const commitNumber = () => {
             const v = input.value.trim();
             if (v === "") Recipes.setByPath(params, f.key, null);
             else Recipes.setByPath(params, f.key, Number(v));
             setStepParamObj(step.id, params);
             syncRawFromObj();
-          });
+          };
+          // `input` so value sticks even if user clicks 一键执行 before blur.
+          input.addEventListener("input", commitNumber);
+          input.addEventListener("change", commitNumber);
         } else {
           input = document.createElement("input");
           input.type = "text";
@@ -2352,6 +2566,20 @@
                 input.value = val == null ? "" : String(val);
               } else if (f.type === "boolean") {
                 input.checked = !!val;
+              } else if (f.type === "multiselect") {
+                const want = (function (v) {
+                  if (v == null || v === "") return [];
+                  if (Array.isArray(v)) return v.map(String);
+                  return String(v)
+                    .split(/[,;]/)
+                    .map(function (s) {
+                      return s.trim();
+                    })
+                    .filter(Boolean);
+                })(val);
+                Array.from(input.options).forEach(function (o) {
+                  o.selected = want.indexOf(o.value) >= 0;
+                });
               } else if (f.type === "select" || !f.type || f.type === "string") {
                 input.value = val == null ? "" : String(val);
               }
@@ -2430,6 +2658,8 @@
     ta.addEventListener("blur", applyRawToObj);
     rebuildForm();
     syncRawFromObj();
+    // Initial paint of ② also pushes shared fields into ③/④ forms.
+    if (step.id === "g4_bench") syncG4FollowersFromBench({ rerender: true });
   }
 
   function renderRecipePanel(opts) {
@@ -2570,13 +2800,15 @@
     $("docBrief").textContent = ok
       ? isG2InjectPayload(payload)
         ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过"
-        : isG3GatePayload(payload)
-          ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
-          : isEc616PullPayload(payload)
-            ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
-            : isPlanStepResult(selectedRecipeStep, payload)
-              ? "规划结果 · 三维画布播放路径/轨迹动画"
-              : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
+        : isG4BenchPayload(payload)
+          ? "G4 Catalog 跑分 · 成功率/耗时/路径指标；门槛 FAIL 演示步为失败即通过"
+          : isG3GatePayload(payload)
+            ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
+            : isEc616PullPayload(payload)
+              ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+              : isPlanStepResult(selectedRecipeStep, payload)
+                ? "规划结果 · 三维画布播放路径/轨迹动画"
+                : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
       : "功能组合步骤失败";
     $("docDetails").classList.add("hidden");
     $("reqBox").classList.add("hidden");
@@ -2633,6 +2865,14 @@
   async function runRecipeOpenapiStep(step) {
     const body = effectiveStepBody(step);
     setStepParamObj(step.id, body);
+    // G4: later steps inherit scene/repeats from the bench step.
+    if (step.id === "g4_bench" && body && body.params) {
+      recipeCtx.g4_scene_ids = body.params.scene_ids;
+      recipeCtx.g4_n_repeats = body.params.n_repeats;
+      recipeCtx.g4_timeout_s = body.params.timeout_s;
+      recipeCtx.g4_check_executable = body.params.check_executable;
+      recipeCtx.g4_profile_id = body.params.profile_id;
+    }
     const path_params =
       step.pathParams && typeof step.pathParams === "object"
         ? step.pathParams
@@ -2683,14 +2923,18 @@
         rj.trajectory_executable_ok !== false &&
         !(typeof rj.n_faults === "number" && rj.n_faults > 0);
       if (step.expectBodyOk === false) {
-        // R3/G3: intentional reject — body must fail for the recipe step to pass.
+        // R3/G3/G4: intentional reject — body must fail for the recipe step to pass.
         if (bodyOk) {
           const gate =
             rj.report && rj.report.gate != null ? String(rj.report.gate) : "";
+          const want =
+            rj.module_id === "G4" || (rj.report && rj.report.trials)
+              ? "FAIL"
+              : "REJECT";
           throw new Error(
             gate
-              ? "期望门禁 REJECT，但返回 gate=" + gate
-              : "期望本步失败（门禁/限幅自检），但返回 ok=true；请确认限幅已收紧"
+              ? "期望门槛/门禁 " + want + "，但返回 gate=" + gate
+              : "期望本步失败（门禁/限幅/门槛自检），但返回 ok=true；请确认参数已收紧"
           );
         }
         // ok=false is success for this step — do not fall through to G+ error throw.
@@ -2895,6 +3139,13 @@
       ) {
         const g2 = (recipe.steps || []).find((s) => s.id === "g2_analyze");
         if (g2) refreshStepParamsFromDefaults(g2);
+      }
+      // After G4 bench, push scene_ids / n_repeats into reject + restore steps.
+      if (step.id === "g4_bench") {
+        (recipe.steps || []).forEach(function (s) {
+          if (s.id === "g4_reject" || s.id === "g4_pass_again")
+            refreshStepParamsFromDefaults(s);
+        });
       }
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;

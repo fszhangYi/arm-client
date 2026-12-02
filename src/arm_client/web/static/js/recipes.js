@@ -24,6 +24,15 @@
   var EC616_R3_V = 0.4;
   var EC616_R3_A = 0.5;
   var EC616_R3_J = 5;
+  // Keep in sync with arm config/examples/ec616/scenes/catalog.yaml
+  var EC616_G4_SCENES = [
+    "empty",
+    "dual_wall",
+    "narrow_gate",
+    "chicane",
+    "slot_maze",
+    "labyrinth",
+  ];
 
   function clone(v) {
     return JSON.parse(JSON.stringify(v));
@@ -2134,6 +2143,282 @@
             var p = window.ArmClientRecipes.responseJson(data) || {};
             ctx.commands = p.commands || [];
             ctx.export = p;
+          },
+        },
+      ],
+    },
+    {
+      id: "ec616_gplus_g4",
+      title: "G4 Catalog 跑分",
+      paramsVersion: "2026-12-02-g4sync",
+      summary:
+        "服务端批跑：载入构型 → G4 对 catalog default pose 跑分（成功率/耗时/路径指标+失败分类）→ 门槛收紧（失败即通过）→ 恢复建议门槛。差在批量跑分与门槛，不堆场景。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G4 请保持 elite_ec616（有完整 scenes/catalog）",
+            },
+          ],
+        },
+        {
+          id: "g4_bench",
+          title: "② G4 跑分（应 PASS）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G4" },
+          expectBodyOk: true,
+          hint: "默认抽跑 empty+dual_wall；场景多选不选=全 catalog。成功后可选 G3 可执行检查。",
+          defaults: {
+            params: {
+              profile_id: "elite_ec616",
+              scene_ids: ["empty", "dual_wall"],
+              n_repeats: 1,
+              timeout_s: 60,
+              check_executable: true,
+              success_rate_min: 0.9,
+              p95_plan_time_s: 30,
+            },
+          },
+          paramActions: [
+            {
+              id: "subset_fast",
+              label: "快速子集 empty+dual_wall",
+              apply: function (params) {
+                if (!params.params) params.params = {};
+                params.params.scene_ids = ["empty", "dual_wall"];
+                params.params.success_rate_min = 0.9;
+                params.params.p95_plan_time_s = 30;
+              },
+            },
+            {
+              id: "full_catalog",
+              label: "全 catalog（较慢）",
+              apply: function (params) {
+                if (!params.params) params.params = {};
+                params.params.scene_ids = [];
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "params.scene_ids",
+              label: "场景（多选）",
+              type: "multiselect",
+              options: EC616_G4_SCENES,
+              size: 6,
+              hint: "Ctrl/⌘ 多选；不选=全 catalog",
+            },
+            {
+              key: "params.n_repeats",
+              label: "每场景重复次数",
+              type: "number",
+              step: 1,
+              min: 1,
+              presets: [
+                { label: "1", value: 1 },
+                { label: "3", value: 3 },
+              ],
+            },
+            {
+              key: "params.timeout_s",
+              label: "单次规划超时 (s)",
+              type: "number",
+              step: 5,
+              presets: [
+                { label: "30", value: 30 },
+                { label: "60", value: 60 },
+              ],
+            },
+            {
+              key: "params.check_executable",
+              label: "规划成功后跑 G3",
+              type: "boolean",
+              hint: "开=REJECT 记为 not_executable",
+            },
+            {
+              key: "params.success_rate_min",
+              label: "成功率门槛",
+              type: "number",
+              step: 0.05,
+              min: 0,
+              max: 1.01,
+              presets: [
+                { label: "0.9", value: 0.9 },
+                { label: "1.0", value: 1.0 },
+              ],
+            },
+            {
+              key: "params.p95_plan_time_s",
+              label: "p95 耗时门槛 (s)",
+              type: "number",
+              step: 1,
+              presets: [
+                { label: "30", value: 30 },
+                { label: "60", value: 60 },
+              ],
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g4_bench = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g4_reject",
+          title: "③ 门槛收紧（应 FAIL）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G4" },
+          expectBodyOk: false,
+          hint: "故意把 success_rate_min 设为 1.01；本步「门槛 FAIL」才算通过（失败即成功）。场景/重复次数默认继承②。",
+          defaults: function (ctx) {
+            return {
+              params: {
+                profile_id: ctx.g4_profile_id || "elite_ec616",
+                scene_ids:
+                  ctx.g4_scene_ids != null
+                    ? clone(ctx.g4_scene_ids)
+                    : ["empty", "dual_wall"],
+                n_repeats:
+                  ctx.g4_n_repeats != null ? Number(ctx.g4_n_repeats) : 1,
+                timeout_s:
+                  ctx.g4_timeout_s != null ? Number(ctx.g4_timeout_s) : 60,
+                check_executable:
+                  ctx.g4_check_executable != null
+                    ? !!ctx.g4_check_executable
+                    : true,
+                success_rate_min: 1.01,
+                p95_plan_time_s: 30,
+              },
+            };
+          },
+          paramActions: [
+            {
+              id: "impossible_rate",
+              label: "成功率门槛 1.01",
+              apply: function (params) {
+                if (!params.params) params.params = {};
+                params.params.success_rate_min = 1.01;
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "params.scene_ids",
+              label: "场景（多选）",
+              type: "multiselect",
+              options: EC616_G4_SCENES,
+              size: 6,
+              hint: "与上一步一致即可，避免重跑全量；不选=全量",
+            },
+            {
+              key: "params.success_rate_min",
+              label: "成功率门槛",
+              type: "number",
+              step: 0.01,
+              hint: "保持 >1 以强制 FAIL",
+            },
+            {
+              key: "params.check_executable",
+              label: "规划成功后跑 G3",
+              type: "boolean",
+            },
+            {
+              key: "params.n_repeats",
+              label: "每场景重复次数",
+              type: "number",
+              step: 1,
+              min: 1,
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g4_reject = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g4_pass_again",
+          title: "④ 恢复建议门槛再 PASS",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G4" },
+          expectBodyOk: true,
+          hint: "恢复 success_rate_min=0.9 / p95=30，确认门槛重新放行。场景/重复次数默认继承②。",
+          defaults: function (ctx) {
+            return {
+              params: {
+                profile_id: ctx.g4_profile_id || "elite_ec616",
+                scene_ids:
+                  ctx.g4_scene_ids != null
+                    ? clone(ctx.g4_scene_ids)
+                    : ["empty", "dual_wall"],
+                n_repeats:
+                  ctx.g4_n_repeats != null ? Number(ctx.g4_n_repeats) : 1,
+                timeout_s:
+                  ctx.g4_timeout_s != null ? Number(ctx.g4_timeout_s) : 60,
+                check_executable:
+                  ctx.g4_check_executable != null
+                    ? !!ctx.g4_check_executable
+                    : true,
+                success_rate_min: 0.9,
+                p95_plan_time_s: 30,
+              },
+            };
+          },
+          fields: [
+            {
+              key: "params.scene_ids",
+              label: "场景（多选）",
+              type: "multiselect",
+              options: EC616_G4_SCENES,
+              size: 6,
+              hint: "默认继承②；不选=全 catalog",
+            },
+            {
+              key: "params.n_repeats",
+              label: "每场景重复次数",
+              type: "number",
+              step: 1,
+              min: 1,
+              hint: "默认继承②",
+              presets: [
+                { label: "1", value: 1 },
+                { label: "3", value: 3 },
+                { label: "5", value: 5 },
+              ],
+            },
+            {
+              key: "params.success_rate_min",
+              label: "成功率门槛",
+              type: "number",
+              step: 0.05,
+              presets: [{ label: "0.9", value: 0.9 }],
+            },
+            {
+              key: "params.p95_plan_time_s",
+              label: "p95 耗时门槛 (s)",
+              type: "number",
+              step: 1,
+              presets: [{ label: "30", value: 30 }],
+            },
+            {
+              key: "params.check_executable",
+              label: "规划成功后跑 G3",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g4_pass_again =
+              window.ArmClientRecipes.responseJson(data) || data;
           },
         },
       ],
