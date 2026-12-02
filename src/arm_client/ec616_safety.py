@@ -84,6 +84,7 @@ class Ec616SafetyGate:
         self._last_monitor_ts = 0.0
         self._session_t0 = 0.0
         self._session_limit_s = 0.0
+        self._tracking_grace_until = 0.0
         self.events: list[dict[str, Any]] = []
 
     def snapshot(self) -> dict[str, Any]:
@@ -147,10 +148,27 @@ class Ec616SafetyGate:
 
     def on_arm(self) -> None:
         self._assert_not_estop()
+        # Monitor session stays open across disarm/pull-run; STOPPED/IDLE still
+        # mean "connected, not streaming" and must be able to re-arm.
+        # Non-estop FAULT (e.g. TRACKING_LAG) is also recoverable without reconnect.
+        if self.phase == PHASE_FAULT and self.last_fault != ESTOP and not self.soft_estop:
+            self.phase = PHASE_OPEN
+            self.last_fault = None
+            self.last_fault_message = None
+        if self.phase in {PHASE_IDLE, PHASE_STOPPED}:
+            self.phase = PHASE_OPEN
+            self.last_fault = None
+            self.last_fault_message = None
         if self.phase not in {PHASE_OPEN, PHASE_ARMED, PHASE_STREAMING}:
             raise SafetyFault(FAULT, f"cannot arm from phase={self.phase}")
         self.phase = PHASE_ARMED
         self._lag_strikes = 0
+        self.begin_tracking_grace(0.2)
+
+    def begin_tracking_grace(self, seconds: float = 0.2) -> None:
+        """Ignore command/measure lag briefly after TT_init / first stream."""
+        self._lag_strikes = 0
+        self._tracking_grace_until = time.monotonic() + max(0.0, float(seconds))
 
     def on_stream_write(self) -> None:
         self._assert_not_estop()
@@ -232,6 +250,8 @@ class Ec616SafetyGate:
         self, q_meas: Sequence[float], q_cmd: Sequence[float]
     ) -> None:
         """Online tracking abort (debounce). Raises SafetyFault when tripped."""
+        if time.monotonic() < float(self._tracking_grace_until or 0.0):
+            return
         e_max = math.radians(self.cfg.e_max_deg)
         e_now = max(abs(float(q_meas[i]) - float(q_cmd[i])) for i in range(6))
         if e_now > e_max:

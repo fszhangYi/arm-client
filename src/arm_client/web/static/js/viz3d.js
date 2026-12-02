@@ -22,6 +22,8 @@
   let toolGeomCache = {}; // url -> THREE.BufferGeometry
   let toolMeshLoadToken = 0;
   let urdfRobot = null;
+  /** When set, live robot joints override frames[0] after URDF async load. */
+  let liveOverlayQ = null;
   let urdfMeta = {
     joint_names: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"],
     joint_offset_rad: [0, 0, 0, 0, 0, 0],
@@ -894,9 +896,22 @@
 
   function applyFrame(fr) {
     if (!fr) return;
+    if (fr.live && Array.isArray(fr.q) && fr.q.length) {
+      liveOverlayQ = fr.q.slice();
+    }
     if (urdfRobot) paintUrdfJoints(fr.q);
-    else drawStick(fr.links);
+    else if (fr.links) drawStick(fr.links);
     drawToolViz(fr.tool_viz, fr.tool_spheres);
+  }
+
+  function setLiveJoints(q) {
+    if (!Array.isArray(q) || !q.length) return;
+    liveOverlayQ = q.slice();
+    applyFrame({ q: liveOverlayQ, live: true });
+  }
+
+  function clearLiveJoints() {
+    liveOverlayQ = null;
   }
 
   function findFrameByTime(list, t) {
@@ -1141,9 +1156,13 @@
         setVizEmpty(false);
         setHint("已加载网格 " + pathOnly + " · 拖拽旋转 / 滚轮缩放");
         notifyUrdfReady();
-        if (frames.length) {
-          paintUrdfJoints(frames[0].q);
-          if (!userLockedView && !cameraFitted) fitCamera(frames[0].links);
+        const qPaint =
+          liveOverlayQ ||
+          (frames.length && frames[0] && frames[0].q) ||
+          null;
+        if (qPaint) paintUrdfJoints(qPaint);
+        if (frames.length && !userLockedView && !cameraFitted) {
+          fitCamera(frames[0].links);
         }
       },
       undefined,
@@ -1902,6 +1921,8 @@
     showCollisionHit: showCollisionHit,
     clearCollisionHit: clearCollisionHit,
     applyFrame: applyFrame,
+    setLiveJoints: setLiveJoints,
+    clearLiveJoints: clearLiveJoints,
     setPlayMode: setPlayMode,
     setRouteVisibility: setRouteVisibility,
     setEndpointPoses: setEndpointPoses,

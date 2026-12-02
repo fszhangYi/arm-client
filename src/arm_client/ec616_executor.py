@@ -57,8 +57,67 @@ def probe_tcp(host: str, port: int, timeout: float = 0.4) -> bool:
         return False
 
 
+# Elite EC: SDK command = 8055; some labs/docs also mention 54321.
+EC616_CMD_PORTS = (8055, 54321)
+EC616_MONITOR_PORT = 8056
+
+
+def probe_ec616_command(
+    host: str, preferred_port: Optional[int] = None, timeout: float = 1.0
+) -> Optional[int]:
+    """Return an open EC command TCP port, or None."""
+    order: list[int] = []
+    if preferred_port:
+        order.append(int(preferred_port))
+    for p in EC616_CMD_PORTS:
+        if p not in order:
+            order.append(p)
+    for p in order:
+        if probe_tcp(host, p, timeout=timeout):
+            return p
+    return None
+
+
 def _map_safety(exc: SafetyFault) -> Ec616ExecutorError:
     return Ec616ExecutorError(exc.code.lower(), exc.message)
+
+
+def _normalize_tt_t_s(tt_t: Any) -> float:
+    """Normalize cycle time to seconds in [0.002, 0.100].
+
+    Accepts seconds (0.008) or legacy/export milliseconds (8).
+    """
+    try:
+        v = float(tt_t)
+    except (TypeError, ValueError):
+        v = 0.008
+    if not math.isfinite(v) or v <= 0:
+        v = 0.008
+    # Heuristic: values >= 1 are almost certainly milliseconds.
+    if v >= 1.0:
+        v = v / 1000.0
+    return min(0.100, max(0.002, v))
+
+
+def _tt_t_ms(tt_t_s: float) -> int:
+    """Elite TT_init ``t`` is sampling period in milliseconds (2~100)."""
+    ms = int(round(float(tt_t_s) * 1000.0))
+    return min(100, max(2, ms))
+
+
+def _call_robot(fn: Any, *args: Any, what: str = "robot_cmd", **kwargs: Any) -> Any:
+    """Call elite SDK; map SystemExit(quit) from broken send_CMD into executor error."""
+    try:
+        return fn(*args, **kwargs)
+    except SystemExit as exc:
+        raise Ec616ExecutorError(
+            "sdk_quit",
+            f"elite SDK 在 {what} 时调用了 quit()（常见于 stop/TT 回报非 JSON）: {exc}",
+        ) from exc
+    except Ec616ExecutorError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise Ec616ExecutorError("sdk_error", f"{what}: {exc}") from exc
 
 
 class Ec616TtExecutor:
@@ -68,7 +127,9 @@ class Ec616TtExecutor:
         self,
         *,
         robot_ip: str = "",
-        robot_tcp_port: int = 54321,
+        # Elite EC SDK command socket is 8055 (elite._baseec.connect_ETController).
+        # sensors YAML historically listed 54321 for probe; accept either.
+        robot_tcp_port: int = 8055,
         monitor_port: int = 8056,
         tt_t: float = 0.008,
         max_delta_deg: float = 2.0,
@@ -84,7 +145,8 @@ class Ec616TtExecutor:
         self.robot_ip = str(robot_ip)
         self.robot_tcp_port = int(robot_tcp_port)
         self.monitor_port = int(monitor_port)
-        self.tt_t = max(0.004, float(tt_t))
+        # Internally store cycle time in seconds; Elite TT_init wants milliseconds.
+        self.tt_t = _normalize_tt_t_s(tt_t)
         self.max_delta_deg = max(0.05, float(max_delta_deg))
         self.response_enable = int(response_enable)
         self.dry_run = bool(dry_run)
@@ -161,21 +223,38 @@ class Ec616TtExecutor:
                 self._last_cmd_rad = None
                 self.safety.on_open()
                 return {"ok": True, "opened": True, "dry_run": True, "phase": self.phase}
+            # sensors/rs-calibration path: EC(auto_connect) + monitor until machinePos.
+            # Command TCP is Elite SDK 8055 (also accept 54321 if lab uses that).
+            cmd_port = probe_ec616_command(
+                self.robot_ip, preferred_port=self.robot_tcp_port, timeout=1.0
+            )
+            if cmd_port is None:
+                raise Ec616ExecutorError(
+                    UNREACHABLE.lower(),
+                    f"TCP {self.robot_ip} 命令口不可达（试过 8055/54321；监视应为 8056）",
+                )
+            self.robot_tcp_port = int(cmd_port)
             try:
-                from elite import EC
-            except Exception as exc:  # noqa: BLE001
+                from arm_client.elite_monitor import open_ec_with_monitor
+
+                robot = open_ec_with_monitor(
+                    robot_ip=self.robot_ip,
+                    num_joints=6,
+                    sensor_id="ec616",
+                )
+            except ImportError as exc:
                 raise Ec616ExecutorError(
                     SDK_MISSING.lower(),
                     f"elirobots/elite.EC unavailable: {exc}",
                 ) from exc
-            if not probe_tcp(self.robot_ip, self.robot_tcp_port):
+            except SystemExit as exc:
                 raise Ec616ExecutorError(
                     UNREACHABLE.lower(),
-                    f"TCP {self.robot_ip}:{self.robot_tcp_port} closed",
-                )
-            robot = EC(ip=self.robot_ip, auto_connect=True)
-            if hasattr(robot, "monitor_thread_run"):
-                robot.monitor_thread_run()
+                    f"控制器拒绝连接 {self.robot_ip}:{self.robot_tcp_port} "
+                    f"(elite connect 调用了 quit；检查 IP/电源/网线)",
+                ) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise Ec616ExecutorError("connect_failed", str(exc)) from exc
             self._robot = robot
             self._opened = True
             self.safety.on_open()
@@ -210,13 +289,24 @@ class Ec616TtExecutor:
                     getattr(robot, "state", "")
                 )
                 if "PLAY" in str(state).upper() and hasattr(robot, "stop"):
-                    robot.stop()
+                    _call_robot(robot.stop, what="stop")
                 if hasattr(robot, "robot_servo_on"):
-                    robot.robot_servo_on()
+                    _call_robot(robot.robot_servo_on, what="robot_servo_on")
                 if hasattr(robot, "set_servo_status"):
-                    robot.set_servo_status(1)
+                    _call_robot(robot.set_servo_status, 1, what="set_servo_status")
                 if hasattr(robot, "TT_init"):
-                    robot.TT_init(t=self.tt_t, response_enable=self.response_enable)
+                    t_ms = _tt_t_ms(self.tt_t)
+                    ok = _call_robot(
+                        robot.TT_init,
+                        t=t_ms,
+                        response_enable=self.response_enable,
+                        what="TT_init",
+                    )
+                    if ok is False:
+                        raise Ec616ExecutorError(
+                            "tt_init",
+                            f"TT_init 失败（t={t_ms}ms，Elite 要求 2~100ms）",
+                        )
                 self._armed = True
                 try:
                     self._last_cmd_rad = self._read_joints_rad_unlocked()
@@ -227,10 +317,17 @@ class Ec616TtExecutor:
                     "armed": True,
                     "dry_run": False,
                     "tt_t": self.tt_t,
+                    "tt_t_ms": _tt_t_ms(self.tt_t),
                     "phase": self.phase,
                 }
             except Ec616ExecutorError:
+                self._armed = False
                 raise
+            except SystemExit as exc:
+                self._armed = False
+                raise Ec616ExecutorError(
+                    "sdk_quit", f"elite SDK quit during arm: {exc}"
+                ) from exc
             except Exception as exc:  # noqa: BLE001
                 self._armed = False
                 raise Ec616ExecutorError("arm_failed", str(exc)) from exc
@@ -241,8 +338,8 @@ class Ec616TtExecutor:
             if not self.dry_run and self._robot is not None and stop:
                 try:
                     if hasattr(self._robot, "stop"):
-                        self._robot.stop()
-                except Exception as exc:  # noqa: BLE001
+                        _call_robot(self._robot.stop, what="stop")
+                except (Ec616ExecutorError, SystemExit, Exception) as exc:  # noqa: BLE001
                     err = str(exc)
             self._armed = False
             self.safety.on_disarm_or_stop()
@@ -260,18 +357,27 @@ class Ec616TtExecutor:
         with self._lock:
             try:
                 self.disarm(stop=True)
-            except Exception:  # noqa: BLE001
+            except (Ec616ExecutorError, SystemExit, Exception):  # noqa: BLE001
                 pass
             if not self.dry_run and self._robot is not None:
                 try:
-                    if hasattr(self._robot, "monitor_thread_stop"):
-                        self._robot.monitor_thread_stop()
-                except Exception:  # noqa: BLE001
+                    from arm_client.elite_monitor import close_ec_monitor
+
+                    close_ec_monitor(self._robot)
+                except (SystemExit, Exception):  # noqa: BLE001
                     pass
                 try:
-                    if hasattr(self._robot, "disconnect_from_robot"):
-                        self._robot.disconnect_from_robot()
-                except Exception:  # noqa: BLE001
+                    if hasattr(self._robot, "disconnect_ETController"):
+                        _call_robot(
+                            self._robot.disconnect_ETController,
+                            what="disconnect_ETController",
+                        )
+                    elif hasattr(self._robot, "disconnect_from_robot"):
+                        _call_robot(
+                            self._robot.disconnect_from_robot,
+                            what="disconnect_from_robot",
+                        )
+                except (Ec616ExecutorError, SystemExit, Exception):  # noqa: BLE001
                     pass
             self._robot = None
             self._opened = False
@@ -291,13 +397,17 @@ class Ec616TtExecutor:
 
     def read_joints_rad(self) -> list[float]:
         with self._lock:
-            try:
-                self.safety.check_monitor_fresh(require=self._opened and not self.dry_run)
-            except SafetyFault as exc:
-                raise _map_safety(exc) from exc
+            # Read machinePos first (also touch_monitor). Do NOT pre-check stale:
+            # joint poll / Arm / pull-run share the same lock — a pre-check trips
+            # false "monitor stale" while the 8056 thread is still healthy.
             try:
                 return self._read_joints_rad_unlocked()
             except Ec616ExecutorError:
+                if self._opened and not self.dry_run:
+                    try:
+                        self.safety.check_monitor_fresh(require=True)
+                    except SafetyFault as exc:
+                        raise _map_safety(exc) from None
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise Ec616ExecutorError(FB_LOST.lower(), str(exc)) from exc
@@ -318,7 +428,13 @@ class Ec616TtExecutor:
                 raise _map_safety(exc) from exc
             if not self._armed:
                 raise Ec616ExecutorError(NOT_ARMED.lower(), "arm not armed; call arm() first")
-            # First command after arm: seed without delta gate (live uses measured pose).
+            # First stream point: seed from *measured* pose so max_delta protects
+            # against a blind jump to a remote trajectory head.
+            if self._last_cmd_rad is None and not self.dry_run and self._robot is not None:
+                try:
+                    self._last_cmd_rad = self._read_joints_rad_unlocked()
+                except Exception:  # noqa: BLE001
+                    self._last_cmd_rad = list(q)
             if self._last_cmd_rad is None:
                 self._last_cmd_rad = list(q)
                 if self.dry_run:
@@ -344,7 +460,12 @@ class Ec616TtExecutor:
             if self._robot is None or not hasattr(self._robot, "TT_add_joint"):
                 raise Ec616ExecutorError("no_tt", "elite.EC missing TT_add_joint")
             deg = [math.degrees(x) for x in q]
-            self._robot.TT_add_joint(deg)
+            ok = _call_robot(self._robot.TT_add_joint, deg, what="TT_add_joint")
+            if ok is False:
+                raise Ec616ExecutorError(
+                    "tt_add",
+                    "TT_add_joint 失败（透传未就绪：请确认 Arm/TT_init 已成功）",
+                )
             self._last_cmd_rad = q
             return {"ok": True, "dry_run": False, "joints_deg": deg, "phase": self.phase}
 
@@ -365,17 +486,23 @@ def run_ec616_pull_commands(
     soft_estop_check: Optional[Any] = None,
     tracking_bias_rad: float = 0.0,
     inject_estop_at_s: Optional[float] = None,
+    executor: Optional[Ec616TtExecutor] = None,
 ) -> dict[str, Any]:
     """Execute exported EC dialect commands; return measured frames for analyze.
 
     R4 inject hooks (dry_run / software HIL):
       tracking_bias_rad — add to measured q before tracking check (→ TRACKING_LAG)
       inject_estop_at_s — wall-clock soft estop after N seconds of the pull loop
+
+    Pass ``executor`` to reuse an already-open RobotMonitor session (Elite often
+    rejects a second EC connection). Borrowed executors are not closed.
     """
+    borrowed = executor is not None
     ip = ""
-    tcp = 54321 if robot_tcp_port is None else int(robot_tcp_port)
+    # Elite SDK command 8055; optional override. Monitor 8056.
+    tcp = 8055 if robot_tcp_port is None else int(robot_tcp_port)
     mon = 8056 if monitor_port is None else int(monitor_port)
-    period = 0.008 if tt_t is None else float(tt_t)
+    period = 0.008 if tt_t is None else _normalize_tt_t_s(tt_t)
     max_d = 2.0 if max_delta_deg is None else float(max_delta_deg)
     resp = 0
     duration_hint = 0.0
@@ -390,14 +517,14 @@ def run_ec616_pull_commands(
                 mon = int(c["monitor_port"])
         if op == "tt_init":
             if c.get("tt_t") is not None:
-                period = float(c["tt_t"])
+                period = _normalize_tt_t_s(c["tt_t"])
             if c.get("response_enable") is not None:
                 resp = int(c["response_enable"])
         if op == "tt_add_joint":
             if c.get("max_delta_deg") is not None:
                 max_d = float(c["max_delta_deg"])
             if c.get("tt_t") is not None:
-                period = float(c["tt_t"])
+                period = _normalize_tt_t_s(c["tt_t"])
             if c.get("t") is not None:
                 try:
                     duration_hint = max(duration_hint, float(c["t"]))
@@ -405,35 +532,77 @@ def run_ec616_pull_commands(
                     pass
     if robot_ip is not None and str(robot_ip).strip():
         ip = str(robot_ip).strip()
-    if not dry_run and not ip:
-        raise Ec616ExecutorError(
-            "config",
-            "真机执行需要 robot_ip（功能组合填写，或 export connect_ec 写入）",
-        )
 
-    safety = Ec616SafetyGate(
-        SafetyConfig(
+    if borrowed:
+        assert executor is not None
+        ex = executor
+        dry_run = bool(ex.dry_run)
+        ip = ip or str(ex.robot_ip or "")
+        tcp = int(ex.robot_tcp_port)
+        mon = int(ex.monitor_port)
+        # Keep export/default cycle time on the reused session (seconds).
+        ex.tt_t = period
+        max_d = float(ex.max_delta_deg)
+        safety = ex.safety
+        safety.cfg.max_delta_deg = max_d
+        safety.cfg.e_max_deg = float(e_max_deg)
+        safety.cfg.fault_debounce = int(fault_debounce)
+        safety.cfg.monitor_stale_s = float(monitor_stale_s)
+        safety.reset_session(duration_s=duration_hint)
+        # reset_session → IDLE; connection already open so re-enter OPEN
+        # (otherwise arm() fails with "cannot arm from phase=IDLE").
+        if ex._opened:
+            safety.on_open()
+        # UI Arm sets ex._armed but reset_session wiped phase→OPEN. If we skip
+        # re-TT_init later, writes hit on_stream_write → NOT_ARMED. Restore phase.
+        if ex._opened and bool(ex.armed):
+            try:
+                safety.on_arm()
+                safety.begin_tracking_grace(0.15)
+            except SafetyFault:
+                # Leave phase OPEN; command-stream arm()/tt_init will retry.
+                pass
+        # Reseed delta gate from live pose each pull (avoids stale last_cmd).
+        if ex._opened and not dry_run:
+            try:
+                ex._last_cmd_rad = list(ex.read_joints_rad())
+            except Exception:  # noqa: BLE001
+                pass
+        if not dry_run and not ip:
+            raise Ec616ExecutorError(
+                "config",
+                "真机执行需要已连接的机械臂会话（或填写 robot_ip）",
+            )
+    else:
+        if not dry_run and not ip:
+            raise Ec616ExecutorError(
+                "config",
+                "真机执行需要 robot_ip（功能组合填写，或 export connect_ec 写入）",
+            )
+
+        safety = Ec616SafetyGate(
+            SafetyConfig(
+                max_delta_deg=max_d,
+                e_max_deg=float(e_max_deg),
+                fault_debounce=int(fault_debounce),
+                monitor_stale_s=float(monitor_stale_s),
+            )
+        )
+        safety.reset_session(duration_s=duration_hint)
+
+        ex = Ec616TtExecutor(
+            robot_ip=ip,
+            robot_tcp_port=tcp,
+            monitor_port=mon,
+            tt_t=period,
             max_delta_deg=max_d,
-            e_max_deg=float(e_max_deg),
-            fault_debounce=int(fault_debounce),
-            monitor_stale_s=float(monitor_stale_s),
+            response_enable=resp,
+            dry_run=dry_run,
+            e_max_deg=e_max_deg,
+            fault_debounce=fault_debounce,
+            monitor_stale_s=monitor_stale_s,
+            safety=safety,
         )
-    )
-    safety.reset_session(duration_s=duration_hint)
-
-    ex = Ec616TtExecutor(
-        robot_ip=ip,
-        robot_tcp_port=tcp,
-        monitor_port=mon,
-        tt_t=period,
-        max_delta_deg=max_d,
-        response_enable=resp,
-        dry_run=dry_run,
-        e_max_deg=e_max_deg,
-        fault_debounce=fault_debounce,
-        monitor_stale_s=monitor_stale_s,
-        safety=safety,
-    )
     measured: list[dict[str, Any]] = []
     faults: list[str] = []
     t0 = time.perf_counter()
@@ -508,6 +677,12 @@ def run_ec616_pull_commands(
             )
         ex.open()
         _sample(0.0)
+        # Absolute TT schedule: sleep-to-deadline prevents flooding the servo
+        # buffer (overflow → robot often jumps straight to the latest / goal).
+        stream_wall0: Optional[float] = None
+        stream_t0_nom: Optional[float] = None
+        last_write_wall: Optional[float] = None
+        tt_index = 0
         for c in commands:
             _poll_external_estop()
             safety.check_session_timeout()
@@ -515,12 +690,33 @@ def run_ec616_pull_commands(
             if op in {"connect_ec"}:
                 continue
             if op == "arm":
-                ex.arm()
+                # Already armed from UI: skip re-TT_init (clearing buff causes lag),
+                # but keep safety phase ARMED after reset_session.
+                if not ex.armed:
+                    ex.arm()
+                else:
+                    try:
+                        if safety.phase not in {"ARMED", "STREAMING"}:
+                            safety.on_arm()
+                    except SafetyFault as exc:
+                        faults.append(exc.code)
+                        stop_reason = exc.code
+                        break
+                    safety.begin_tracking_grace(0.15)
                 _sample(float(c.get("t") or 0.0))
                 continue
             if op == "tt_init":
                 if not ex.armed:
                     ex.arm()
+                else:
+                    try:
+                        if safety.phase not in {"ARMED", "STREAMING"}:
+                            safety.on_arm()
+                    except SafetyFault as exc:
+                        faults.append(exc.code)
+                        stop_reason = exc.code
+                        break
+                    safety.begin_tracking_grace(0.15)
                 continue
             if op == "tt_add_joint":
                 q = c.get("joints_rad")
@@ -529,8 +725,68 @@ def run_ec616_pull_commands(
                 if q is None:
                     continue
                 t_nom = float(c.get("t") or 0.0)
+                if stream_wall0 is None:
+                    # Hold current pose one cycle so TT buffer is not empty→goal.
+                    try:
+                        q_now = ex.read_joints_rad()
+                        # Refuse a blind jump from live pose → traj head (common
+                        # after first run left the arm at goal; same export reused).
+                        seed_peak = max(
+                            abs(float(q[i]) - float(q_now[i])) for i in range(6)
+                        )
+                        if seed_peak > math.radians(max_d) + 1e-9:
+                            raise Ec616ExecutorError(
+                                MAX_DELTA.lower(),
+                                (
+                                    f"轨迹起点与当前位姿差 "
+                                    f"{math.degrees(seed_peak):.2f}° > "
+                                    f"max_delta={max_d}°。"
+                                    "上次执行后臂多在终点；请用侧栏「同步起点」"
+                                    "后重新规划并导出，或先回到规划起点再执行。"
+                                ),
+                            )
+                        ex.write_joints_rad(q_now)
+                        last_write_wall = time.perf_counter()
+                        # Accel ramp + monitor lag need longer grace than one TT tick.
+                        safety.begin_tracking_grace(0.5)
+                        time.sleep(max(period, 0.008))
+                    except (Ec616ExecutorError, SafetyFault) as exc:
+                        faults.append(getattr(exc, "code", type(exc).__name__))
+                        stop_reason = str(
+                            getattr(exc, "code", "FAULT")
+                        ).upper()
+                        break
+                    # Clock starts after hold — avoid false TT_OVERRUN on point 0.
+                    stream_wall0 = time.perf_counter()
+                    stream_t0_nom = t_nom
+                # Keep ~LEAD samples ahead of wall-clock so Elite TT buffer
+                # never underruns (underrun → jerk/bang + TRACKING_LAG).
+                # Still enforce ≥0.95·tt_t between writes to avoid overflow dump.
+                lead = 6.0 * period
+                if stream_t0_nom is not None and t_nom >= stream_t0_nom:
+                    elapsed_nom = t_nom - stream_t0_nom
+                else:
+                    elapsed_nom = tt_index * period
+                deadline = stream_wall0 + max(0.0, elapsed_nom - lead)
+                now = time.perf_counter()
+                min_gap = 0.95 * period
+                gap_wait = 0.0
+                if last_write_wall is not None:
+                    gap_wait = min_gap - (now - last_write_wall)
+                wait = max(deadline - now, gap_wait, 0.0)
+                if wait > 0:
+                    time.sleep(wait)
+                # Behind the *consumer* schedule (not the lead schedule).
+                behind = time.perf_counter() - (stream_wall0 + elapsed_nom)
+                if behind > 20.0 * period:
+                    stop_reason = "TT_OVERRUN"
+                    faults.append(
+                        f"tt_overrun behind={behind:.3f}s (risk of buffer dump→goal)"
+                    )
+                    break
                 try:
                     ex.write_joints_rad(q)
+                    last_write_wall = time.perf_counter()
                 except Ec616ExecutorError as exc:
                     faults.append(exc.code.upper())
                     if exc.code.lower() == "max_delta":
@@ -542,9 +798,13 @@ def run_ec616_pull_commands(
                     elif exc.code.lower() == "not_armed":
                         stop_reason = NOT_ARMED
                     else:
-                        stop_reason = TRACKING_LAG if exc.code == "max_delta" else exc.code.upper()
+                        stop_reason = (
+                            TRACKING_LAG
+                            if exc.code == "max_delta"
+                            else exc.code.upper()
+                        )
                     break
-                time.sleep(max(0.0, period * 0.85))
+                tt_index += 1
                 try:
                     _sample(t_nom, q_cmd=q)
                 except (SafetyFault, Ec616ExecutorError):
@@ -555,11 +815,15 @@ def run_ec616_pull_commands(
                     break
                 continue
             if op == "stop":
-                ex.disarm(stop=True)
+                # Borrowed UI session: keep Arm so the next pull need not
+                # re-click. Export still ends with stop — treat as no-op here.
+                if not borrowed:
+                    ex.disarm(stop=True)
                 _sample(float(c.get("t") or 0.0))
                 continue
         else:
-            if ex.armed:
+            # Completed all commands without break.
+            if ex.armed and not borrowed:
                 ex.disarm(stop=True)
     except SafetyFault as exc:
         stop_reason = exc.code
@@ -571,19 +835,38 @@ def run_ec616_pull_commands(
     except Ec616ExecutorError as exc:
         stop_reason = exc.code.upper()
         faults.append(exc.code.upper())
+        if borrowed:
+            try:
+                if ex.armed:
+                    ex.disarm(stop=True)
+            except Exception:  # noqa: BLE001
+                pass
+    except SystemExit as exc:
+        stop_reason = "SDK_QUIT"
+        faults.append(f"sdk_quit:{exc}")
     except Exception as exc:  # noqa: BLE001
         stop_reason = "FAULT"
         faults.append(str(exc))
     finally:
-        try:
-            ex.close()
-        except Exception:  # noqa: BLE001
-            pass
+        if not borrowed:
+            try:
+                ex.close()
+            except (Ec616ExecutorError, SystemExit, Exception):  # noqa: BLE001
+                pass
+        else:
+            # Success → keep armed for next pull. Faults → disarm.
+            try:
+                if ex.armed and stop_reason != "DONE":
+                    ex.disarm(stop=True)
+            except (Ec616ExecutorError, SystemExit, Exception):  # noqa: BLE001
+                pass
 
     ok = stop_reason == "DONE" and not faults
     return {
         "ok": ok,
         "dry_run": dry_run,
+        "reused_monitor": borrowed,
+        "kept_armed": bool(borrowed and ok and ex.armed),
         "stop_reason": stop_reason,
         "faults": faults,
         "n_commands": len(commands),

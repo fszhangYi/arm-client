@@ -106,8 +106,8 @@
             };
           },
           fields: [
-            { key: "start", label: "起点 start (rad×6)", type: "json" },
-            { key: "goal", label: "终点 goal (rad×6)", type: "json" },
+            { key: "start", label: "起点 start (rad×6)", type: "json", syncJoints: true },
+            { key: "goal", label: "终点 goal (rad×6)", type: "json", syncJoints: true },
             {
               key: "params.algorithm",
               label: "算法",
@@ -160,7 +160,7 @@
           title: "④ 执行 + 评分",
           kind: "local",
           localPath: "/api/ec616/pull-run",
-          hint: "commands 默认取自 export；可在 Raw 覆盖",
+          hint: "真机：顶栏勾选「真机执行」+ 侧栏连接并 Arm；取消 dry_run。复用已连接会话。",
           defaults: function (ctx, opts) {
             var body = {
               base_url: opts.base_url,
@@ -168,8 +168,8 @@
               dry_run: !opts.live,
               analyze: true,
               adapter_id: "ec616_tt",
-              e_max_deg: 3,
-              fault_debounce: 3,
+              e_max_deg: 8,
+              fault_debounce: 8,
               monitor_stale_s: 0.5,
               commands: ctx.commands || null,
             };
@@ -177,11 +177,21 @@
             return body;
           },
           fields: [
-            { key: "dry_run", label: "dry_run", type: "boolean" },
+            {
+              key: "dry_run",
+              label: "dry_run（勾选=仿真不写真机）",
+              type: "boolean",
+              hint: "真机请取消勾选，或勾选顶栏「真机执行」",
+            },
             { key: "analyze", label: "analyze", type: "boolean" },
             { key: "adapter_id", label: "adapter_id", type: "string" },
-            { key: "robot_ip", label: "robot_ip", type: "string" },
-            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "robot_ip", label: "robot_ip（可空=用侧栏已连接 IP）", type: "string" },
+            {
+              key: "e_max_deg",
+              label: "e_max_deg（跟踪误差阈值°）",
+              type: "number",
+              hint: "真机建议 6–10；过紧易 TRACKING_LAG（与 tt_t=8ms 无关）",
+            },
             { key: "fault_debounce", label: "fault_debounce", type: "number" },
             { key: "monitor_stale_s", label: "monitor_stale_s", type: "number" },
             { key: "timeout_s", label: "timeout_s", type: "number" },
@@ -238,8 +248,8 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "params.algorithm", label: "algorithm", type: "string" },
             { key: "params.seed", label: "seed", type: "number" },
             { key: "params.max_iterations", label: "max_iterations", type: "number" },
@@ -388,8 +398,8 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "params.algorithm", label: "algorithm", type: "string" },
             { key: "params.seed", label: "seed", type: "number" },
             { key: "params.max_iterations", label: "max_iterations", type: "number" },
@@ -665,8 +675,8 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "params.seed", label: "seed", type: "number" },
             {
               key: "params.extra.path_optimize",
@@ -768,8 +778,8 @@
             activate: "r5_r9",
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "seed", label: "seed", type: "number" },
             {
               key: "activate",
@@ -938,8 +948,8 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "sync_scene", label: "sync_scene", type: "boolean" },
           ],
         },
@@ -957,8 +967,8 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "planning_time", label: "planning_time", type: "number" },
           ],
         },
@@ -987,14 +997,233 @@
             };
           },
           fields: [
-            { key: "start", label: "start", type: "json" },
-            { key: "goal", label: "goal", type: "json" },
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
             { key: "stop_on_fail", label: "stop_on_fail", type: "boolean" },
           ],
         },
       ],
     },
+    {
+      id: "ec616_gplus_server",
+      title: "G+ 服务项（G3/G4/G6/G7）",
+      summary:
+        "仅跑服务端能力：加载 → 规划 → batch server_service。G1/G2/G5 交卷请用「G1 交卷分析」配方。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] }],
+        },
+        {
+          id: "gplus_dash",
+          title: "② G+ 仪表盘",
+          op: "GET /api/gplus/dashboard",
+          kind: "openapi",
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "plan",
+          title: "③ 规划一路（供 G3/G6）",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              params: { algorithm: "bi_rrt", seed: 7 },
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
+            { key: "params", label: "params", type: "json" },
+          ],
+        },
+        {
+          id: "batch",
+          title: "④ 批量服务项",
+          op: "POST /api/gplus/batch-offline",
+          kind: "openapi",
+          hint: "只跑 server_service；不含 G1/G2/G5",
+          defaults: {
+            only_offline_ready: true,
+            params_by_id: {
+              G3: { require_executable: true },
+              G4: { dry_plan_default: true, run_plan: false },
+            },
+          },
+          fields: [
+            { key: "only_offline_ready", label: "only_offline_ready", type: "boolean" },
+            { key: "params_by_id", label: "params_by_id", type: "json" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "ec616_gplus_g1",
+      title: "G1 交卷分析（Client 备料）",
+      summary:
+        "Client 准备材料：加载 → 规划 → 导出 → pull-run 采数 → POST G1/analyze。默认 dry_run 可演示；服务端不伪造 measured。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "plan",
+          title: "② 规划路径",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              params: { algorithm: "bi_rrt", seed: 7 },
+              store: true,
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
+            { key: "params", label: "params", type: "json" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.plan_brief = {
+              ok: p.ok,
+              algorithm: (p.params && p.params.algorithm) || (p.result && p.result.algorithm),
+              message: p.message || (p.result && p.result.message),
+            };
+          },
+        },
+        {
+          id: "export",
+          title: "③ 导出 EC 契约",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "adapter_id",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            { key: "max_commands", label: "max_commands", type: "number" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.nominal = p.nominal || [];
+            ctx.export = p;
+          },
+        },
+        {
+          id: "pull",
+          title: "④ Client 执行采数",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "真机：勾选「真机执行」+ 连接/Arm；取消 dry_run。analyze=false 把 measured 留给 G1",
+          defaults: function (ctx, opts) {
+            var body = {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: !opts.live,
+              analyze: false,
+              adapter_id: "ec616_tt",
+              e_max_deg: 5,
+              fault_debounce: 5,
+              monitor_stale_s: 0.5,
+              commands: ctx.commands || null,
+            };
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
+            return body;
+          },
+          fields: [
+            {
+              key: "dry_run",
+              label: "dry_run（勾选=仿真不写真机）",
+              type: "boolean",
+              hint: "真机请取消勾选，或勾选顶栏「真机执行」",
+            },
+            { key: "analyze", label: "analyze（建议 false，交卷给 G1）", type: "boolean" },
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "robot_ip", label: "robot_ip（可空=用侧栏已连接 IP）", type: "string" },
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "commands", label: "commands", type: "json" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            var ex = p.execution || p;
+            ctx.measured = ex.measured || (p.execution && p.execution.measured) || [];
+            ctx.stop_reason = ex.stop_reason || p.stop_reason;
+            ctx.pull = p;
+          },
+        },
+        {
+          id: "g1_analyze",
+          title: "⑤ G1 交卷分析",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G1" },
+          hint: "把 Client 采到的 measured + nominal 交给服务端分析",
+          defaults: function (ctx) {
+            return {
+              materials: {
+                adapter_id: "ec616_tt",
+                measured: ctx.measured || [],
+                nominal: ctx.nominal || [],
+                commands: ctx.commands || [],
+                plan: ctx.plan_brief || null,
+                stop_reason: ctx.stop_reason || null,
+                e_max_deg: 3,
+              },
+            };
+          },
+          fields: [{ key: "materials", label: "materials", type: "json" }],
+        },
+      ],
+    },
+    {
+      id: "ec616_gplus_offline",
+      title: "G+ 服务项（兼容旧名）",
+      summary: "同 ec616_gplus_server。G1 请用 ec616_gplus_g1。",
+      profileHint: "elite_ec616",
+      steps: [], // filled below
+    },
   ];
+
+  // Alias old recipe id to server-only steps
+  (function () {
+    var server = RECIPES.find(function (r) {
+      return r.id === "ec616_gplus_server";
+    });
+    var legacy = RECIPES.find(function (r) {
+      return r.id === "ec616_gplus_offline";
+    });
+    if (server && legacy) legacy.steps = server.steps.slice();
+  })();
 
   function listRecipes() {
     return RECIPES.map(function (r) {
@@ -1003,6 +1232,7 @@
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
       else if (/_r8_/.test(r.id)) badge = "R8";
+      else if (/gplus/.test(r.id)) badge = "G+";
       else if (/_r5_r9_/.test(r.id)) badge = "R5+R9";
       else if (/_r5_/.test(r.id)) badge = "R5";
       return {
@@ -1052,8 +1282,21 @@
     if (step.kind === "local" && opts) {
       if (merged.base_url == null) merged.base_url = opts.base_url;
       if (merged.timeout_s == null) merged.timeout_s = opts.timeout_s;
-      if (merged.dry_run == null && opts.live != null) merged.dry_run = !opts.live;
+      // 顶栏「真机执行」优先：覆盖表单里缓存的 dry_run=true
+      if (opts.live) merged.dry_run = false;
+      else if (merged.dry_run == null) merged.dry_run = true;
       if (!merged.robot_ip && opts.robot_ip) merged.robot_ip = opts.robot_ip;
+    }
+    // Pull must not stick the first export: after re-plan/re-export, ctx.commands
+    // is new but the passed step's stored body still holds the old stream →
+    // live@newStart vs traj@oldStart trips MAX_DELTA even when plan start was synced.
+    var path = String(step.localPath || "");
+    if (path.indexOf("/api/ec616/pull-run") >= 0 || step.id === "pull") {
+      if (ctx && Array.isArray(ctx.commands) && ctx.commands.length) {
+        merged.commands = ctx.commands;
+      } else {
+        merged.commands = null;
+      }
     }
     return merged;
   }

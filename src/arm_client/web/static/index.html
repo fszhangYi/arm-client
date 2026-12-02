@@ -81,13 +81,23 @@
         <div class="panel-block">
           <div class="panel-block-title">机械臂（可选）</div>
           <label>控箱 IP
-            <input id="robotIp" type="text" placeholder="例如 192.168.1.10（真机 / 监视）" spellcheck="false" autocomplete="off" />
+            <input id="robotIp" type="text" placeholder="例如 192.168.1.200" spellcheck="false" autocomplete="off" />
           </label>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <label style="flex:1;min-width:100px">命令口
+              <input id="robotTcpPort" type="number" min="1" max="65535" value="8055" title="Elite SDK 默认 8055（若控箱只开 54321 可改）" />
+            </label>
+            <label style="flex:1;min-width:100px">监视口
+              <input id="robotMonitorPort" type="number" min="1" max="65535" value="8056" title="EC616 监视默认 8056" />
+            </label>
+          </div>
+          <p class="muted" style="margin:4px 0 0;font-size:11.5px">连法：<code>elite.EC(auto_connect)</code>→8055 + monitor 8056（与 sensors 一致）；探测时 8055/54321 均可。</p>
           <div class="row">
             <button id="btnRobotConnect" class="btn" type="button" title="连接并监视关节角（不使能）">连接</button>
             <button id="btnRobotDisconnect" class="btn ghost compact" type="button" hidden>断开</button>
             <button id="btnRobotArm" class="btn compact" type="button" hidden title="使能 + TT_init（写轨迹前必点）">Arm</button>
             <button id="btnRobotDisarm" class="btn ghost compact" type="button" hidden title="卸使能 / stop">Disarm</button>
+            <button id="btnCopyJoints" class="btn ghost compact" type="button" hidden title="复制当前关节角 q_rad（JSON 数组）到剪贴板">获取 joints</button>
             <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
             <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
           </div>
@@ -158,7 +168,7 @@
           </div>
           <p id="recipeSummary" class="muted recipe-summary"></p>
           <div id="recipeLiveWarn" class="recipe-live-warn" hidden>
-            已勾选真机执行：请确认左侧控箱 IP，且已连接 / Arm；默认仍建议先 dry_run。
+            已勾选真机执行：将强制 dry_run=false，并复用侧栏已连接会话。请确认已「连接」且「Arm」。
           </div>
           <div class="row recipe-run-row">
             <label class="check"><input id="recipeLive" type="checkbox" /> 真机执行</label>
@@ -369,7 +379,7 @@
   <script src="/static/js/form_sync.js?v=20261201p6u5"></script>
   <script src="/static/js/tours.js?v=20261201teachTour1"></script>
   <script src="/static/js/ux.js?v=20261201teachTour1"></script>
-  <script src="/static/js/recipes.js?v=20261201moveit1"></script>
-  <script src="/static/js/app.js?v=20261201teachTour1"></script>
+  <script src="/static/js/recipes.js?v=20261202pullcmd"></script>
+  <script src="/static/js/app.js?v=20261202pullcmd"></script>
 </body>
 </html>

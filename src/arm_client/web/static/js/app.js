@@ -32,7 +32,10 @@
   let midTab = "recipes";
   let robotConnected = false;
   let jointPollTimer = null;
+  /** @type {number[]|null} */
+  let lastLiveQ = null;
   let vizReady = false;
+  let liveSyncBooted = false;
 
   const Recipes = window.ArmClientRecipes || null;
   const ArmViz = window.ArmViz || null;
@@ -99,6 +102,23 @@
     const warn = $("recipeLiveWarn");
     const live = $("recipeLive") && $("recipeLive").checked;
     if (warn) warn.hidden = !live;
+    // Keep pull-run dry_run in sync with top-bar live checkbox.
+    const recipe = currentRecipe();
+    if (!recipe || !Recipes) return;
+    const rid = ensureRecipeParamBucket();
+    (recipe.steps || []).forEach(function (step) {
+      if (step.kind !== "local") return;
+      const stored = recipeParamsStore[rid][step.id];
+      if (!stored || typeof stored !== "object") return;
+      if (!Object.prototype.hasOwnProperty.call(stored, "dry_run")) return;
+      stored.dry_run = !live;
+      recipeParamsStore[rid][step.id] = stored;
+    });
+    // Soft refresh open param editors so dry_run checkbox updates.
+    if (!recipeRunning) {
+      const openDetails = document.querySelectorAll(".recipe-param-details[open]");
+      if (openDetails.length) renderRecipePanel({ soft: true });
+    }
   }
 
   function updateRecipeProgress() {
@@ -1957,7 +1977,43 @@
         const title = document.createElement("span");
         title.className = "recipe-field-label";
         title.textContent = f.label || f.key;
-        lab.appendChild(title);
+        const allowJointSync = isJointSyncField(f);
+        if (allowJointSync) {
+          const row = document.createElement("div");
+          row.className = "recipe-field-label-row";
+          row.appendChild(title);
+          const syncBtn = document.createElement("button");
+          syncBtn.type = "button";
+          syncBtn.className = "btn ghost compact btn-sync-joints";
+          syncBtn.textContent = "同步";
+          syncBtn.title = "从已连接机械臂读取当前关节角写入本字段";
+          syncBtn.addEventListener("click", async (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            syncBtn.disabled = true;
+            try {
+              const got = await fetchCurrentJointsRad();
+              const q = got.q.slice(0, 6);
+              Recipes.setByPath(params, f.key, q);
+              setStepParamObj(step.id, params);
+              const taField = lab.querySelector("textarea.recipe-field-input");
+              if (taField) {
+                taField.value = JSON.stringify(q, null, 2);
+                taField.classList.remove("is-bad");
+              }
+              syncRawFromObj();
+              toast((f.label || f.key) + " 已同步当前 joints", "ok");
+            } catch (err) {
+              toast(String(err.message || err), "err");
+            } finally {
+              syncBtn.disabled = false;
+            }
+          });
+          row.appendChild(syncBtn);
+          lab.appendChild(row);
+        } else {
+          lab.appendChild(title);
+        }
         const cur = Recipes.getByPath(params, f.key);
         let input;
         if (f.type === "boolean") {
@@ -2330,9 +2386,22 @@
   async function runRecipeLocalStep(step) {
     const opts = recipeOpts();
     const body = effectiveStepBody(step);
+    if (opts.live) body.dry_run = false;
     setStepParamObj(step.id, body);
-    if (body.dry_run === false && !(body.robot_ip || opts.robot_ip)) {
-      throw new Error("真机执行请先填写控箱 IP（表单 robot_ip 或顶栏）");
+    if (body.dry_run === false) {
+      const st = await refreshRobotStatus();
+      if (st && st.connected) {
+        if (!body.robot_ip) body.robot_ip = st.robot_ip || opts.robot_ip || null;
+        if (!st.armed) {
+          throw new Error(
+            "真机执行前请先点侧栏「Arm」使能（已连接会话将被复用，勿二次占线）"
+          );
+        }
+      } else if (!(body.robot_ip || opts.robot_ip)) {
+        throw new Error("真机执行请先侧栏连接机械臂，或填写 robot_ip");
+      } else if (!body.robot_ip && opts.robot_ip) {
+        body.robot_ip = opts.robot_ip;
+      }
     }
     if (!body.robot_ip && opts.robot_ip) body.robot_ip = opts.robot_ip;
     const method = step.localMethod || "POST";
@@ -2345,13 +2414,26 @@
           : { "Content-Type": "application/json", Accept: "application/json" },
       body: method === "GET" ? undefined : JSON.stringify(body),
     });
-    const data = await r.json();
+    const rawText = await r.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch (_) {
+      throw new Error(
+        r.ok
+          ? "响应不是 JSON: " + String(rawText).slice(0, 180)
+          : "HTTP " + r.status + ": " + String(rawText).slice(0, 180)
+      );
+    }
     if (!r.ok) {
       throw new Error(
         typeof data.detail === "string"
           ? data.detail
           : JSON.stringify(data.detail || data)
       );
+    }
+    if (body.dry_run === false) {
+      refreshRobotStatus();
     }
     const expectStop = step.expectStop;
     if (expectStop) {
@@ -2365,15 +2447,34 @@
         );
       }
     } else if (data.ok === false) {
-      const msg =
-        (data.execution && data.execution.stop_reason) ||
-        (data.report && data.report.detail) ||
-        data.error ||
-        "本机执行未通过";
-      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+      const ex = data.execution || {};
+      const faults = Array.isArray(ex.faults) ? ex.faults.filter(Boolean) : [];
+      const stop = ex.stop_reason || data.error || "本机执行未通过";
+      const detail =
+        faults.length && String(faults[0]) !== String(stop)
+          ? String(stop) + " · " + faults.slice(0, 3).join(" | ")
+          : faults.length
+            ? String(faults[0])
+            : typeof data.report === "object" && data.report && data.report.detail
+              ? data.report.detail
+              : stop;
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
-    if (step.after) step.after(recipeCtx, data);
+      if (step.after) step.after(recipeCtx, data);
     return data;
+  }
+
+  /** Plan/export changed → drop stale pull command cache (even if pull already passed). */
+  function invalidatePullCommandCache() {
+    if (!recipeId || !recipeParamsStore[recipeId]) return;
+    const store = recipeParamsStore[recipeId];
+    Object.keys(store).forEach((sid) => {
+      const body = store[sid];
+      if (!body || typeof body !== "object") return;
+      if (Object.prototype.hasOwnProperty.call(body, "commands")) {
+        body.commands = null;
+      }
+    });
   }
 
   async function runRecipeStep(stepId, opts) {
@@ -2398,7 +2499,28 @@
       let data;
       if (step.kind === "local") data = await runRecipeLocalStep(step);
       else data = await runRecipeOpenapiStep(step);
+      // Re-plan/export must not leave ④ pull stuck on the first export stream.
+      if (step.id === "plan" || step.op === "POST /api/plan/run") {
+        recipeCtx.commands = null;
+        recipeCtx.nominal = null;
+        invalidatePullCommandCache();
+      }
+      if (step.id === "export" || step.op === "POST /api/execution/export") {
+        invalidatePullCommandCache();
+      }
       refreshPendingStepParams();
+      if (
+        (step.id === "export" || step.op === "POST /api/execution/export") &&
+        Array.isArray(recipeCtx.commands) &&
+        recipeCtx.commands.length
+      ) {
+        const pull = (recipe.steps || []).find(
+          (s) =>
+            s.id === "pull" ||
+            String(s.localPath || "").indexOf("pull-run") >= 0
+        );
+        if (pull) refreshStepParamsFromDefaults(pull);
+      }
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;
       const call = packed.call || null;
@@ -2540,6 +2662,7 @@
     if ($("btnRobotDisconnect")) $("btnRobotDisconnect").hidden = !connected;
     if ($("btnRobotArm")) $("btnRobotArm").hidden = !connected;
     if ($("btnRobotDisarm")) $("btnRobotDisarm").hidden = !connected;
+    if ($("btnCopyJoints")) $("btnCopyJoints").hidden = !connected;
     if ($("btnRobotArm")) $("btnRobotArm").disabled = !connected || armed || !!(st && st.soft_estop);
     if ($("btnRobotDisarm")) $("btnRobotDisarm").disabled = !connected || !armed;
     if ($("btnRobotConnect"))
@@ -2574,9 +2697,17 @@
       if (st.connected) {
         setRobotLinkPill(st.armed ? "ok" : "warn", st.armed ? "已使能" : "已连接·未使能");
         robotConnected = true;
+        if (!liveSyncBooted) {
+          liveSyncBooted = true;
+          resumeLiveJointSync(st.q_rad || null, { fitCamera: true });
+        }
       } else if (!st.soft_estop) {
         setRobotLinkPill("warn", "未连接");
         robotConnected = false;
+        liveSyncBooted = false;
+        lastLiveQ = null;
+        if (ArmViz && ArmViz.clearLiveJoints) ArmViz.clearLiveJoints();
+        stopJointPoll();
       }
       return st;
     } catch (_) {
@@ -2619,12 +2750,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(target()),
       });
+      const qForPreview =
+        opts.q ||
+        (robotConnected && Array.isArray(lastLiveQ) ? lastLiveQ : null);
       const r = await fetch("/api/viz/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...target(),
-          q: opts.q || null,
+          q: qForPreview,
           load_profile: opts.load_profile !== false,
         }),
       });
@@ -2649,7 +2783,14 @@
       }
       if (ArmViz.setPaused) ArmViz.setPaused(true);
       if (ArmViz.setVizEmpty) ArmViz.setVizEmpty(false);
-      if ($("liveJointReadout") && !robotConnected) {
+      if (robotConnected && Array.isArray(lastLiveQ) && lastLiveQ.length) {
+        applyLiveJoints(lastLiveQ);
+        if (ArmViz.whenUrdfReady) {
+          ArmViz.whenUrdfReady().then(function () {
+            if (robotConnected && lastLiveQ) applyLiveJoints(lastLiveQ);
+          });
+        }
+      } else if ($("liveJointReadout") && !robotConnected) {
         $("liveJointReadout").textContent =
           "名义 q(rad) " + formatJoints(data.q || (data.frames && data.frames[0] && data.frames[0].q));
       }
@@ -2660,11 +2801,16 @@
   }
 
   function applyLiveJoints(q) {
-    if (!vizReady || !ArmViz || !Array.isArray(q)) return;
-    if (ArmViz.applyFrame) ArmViz.applyFrame({ q: q });
+    if (!Array.isArray(q) || !q.length) return;
+    lastLiveQ = q.map(Number);
+    if (!vizReady || !ArmViz) return;
+    stopR1Playback();
+    if (ArmViz.setLiveJoints) ArmViz.setLiveJoints(lastLiveQ);
+    else if (ArmViz.applyFrame) ArmViz.applyFrame({ q: lastLiveQ, live: true });
+    if (ArmViz.setPaused) ArmViz.setPaused(true);
     if ($("liveJointReadout")) {
       $("liveJointReadout").textContent =
-        "实测 q(rad) " + formatJoints(q) + (robotConnected ? " · 已连接" : "");
+        "实测 q(rad) " + formatJoints(lastLiveQ) + (robotConnected ? " · 已连接" : "");
     }
   }
 
@@ -2677,24 +2823,136 @@
 
   function startJointPoll() {
     stopJointPoll();
+    let jointFailStreak = 0;
     jointPollTimer = setInterval(async function () {
       if (!robotConnected) return;
       try {
         const r = await fetch("/api/robot/joints");
-        const data = await r.json();
+        const raw = await r.text();
+        let data = null;
+        try {
+          data = raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          setRobotLinkPill("fail", "读角异常");
+          return;
+        }
         if (!r.ok) {
+          jointFailStreak += 1;
           const msg =
             (data.detail && data.detail.message) ||
             (typeof data.detail === "string" ? data.detail : "读角失败");
-          setRobotLinkPill("fail", "读角失败");
+          const short =
+            String(msg).length > 18 ? String(msg).slice(0, 18) + "…" : String(msg);
+          setRobotLinkPill("fail", short || "读角失败");
           if ($("vizHint")) $("vizHint").textContent = String(msg);
+          // Sync estop / disconnect so pills match server (avoid sticky 已连接+读角失败).
+          if (jointFailStreak === 1 || jointFailStreak % 8 === 0) {
+            refreshRobotStatus();
+          }
           return;
         }
+        if (jointFailStreak > 0) {
+          jointFailStreak = 0;
+          refreshRobotStatus();
+        }
+        if (data.phase) setRobotPhasePill(data.phase, null);
         applyLiveJoints(data.q_rad);
       } catch (err) {
         setRobotLinkPill("fail", "读角异常");
       }
     }, 120);
+  }
+
+  async function resumeLiveJointSync(seedQ, opts) {
+    opts = opts || {};
+    if (!robotConnected) return;
+    const fit = opts.fitCamera !== false;
+    stopR1Playback();
+    if (Array.isArray(seedQ) && seedQ.length) applyLiveJoints(seedQ);
+    await refreshCanvas({
+      q: Array.isArray(seedQ) && seedQ.length ? seedQ : lastLiveQ,
+      fitCamera: fit,
+      keepCamera: !fit,
+    });
+    if (ArmViz && ArmViz.setPaused) ArmViz.setPaused(true);
+    startJointPoll();
+    try {
+      const r = await fetch("/api/robot/joints");
+      const data = await r.json();
+      if (r.ok && data.q_rad) applyLiveJoints(data.q_rad);
+    } catch (_) {}
+  }
+
+  async function fetchCurrentJointsRad() {
+    if (robotConnected) {
+      const r = await fetch("/api/robot/joints");
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          (data.detail && data.detail.message) ||
+            (typeof data.detail === "string" ? data.detail : "读角失败")
+        );
+      }
+      if (!Array.isArray(data.q_rad) || !data.q_rad.length) {
+        throw new Error("读角结果为空");
+      }
+      applyLiveJoints(data.q_rad);
+      return { q: data.q_rad.map(Number), payload: data };
+    }
+    if (Array.isArray(lastLiveQ) && lastLiveQ.length) {
+      return { q: lastLiveQ.map(Number), payload: null };
+    }
+    throw new Error("请先连接机械臂后再同步关节角");
+  }
+
+  async function copyCurrentJoints() {
+    try {
+      const got = await fetchCurrentJointsRad();
+      const q = got.q;
+      const payload = got.payload;
+      const text = JSON.stringify(q);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      toast("已复制 q_rad: " + formatJoints(q), "ok");
+      if ($("liveJointReadout")) {
+        $("liveJointReadout").textContent =
+          "已复制 q(rad) " +
+          formatJoints(q) +
+          (payload && payload.q_deg
+            ? " · deg " + formatJoints(payload.q_deg)
+            : "");
+      }
+    } catch (err) {
+      toast(String(err.message || err), "err");
+    }
+  }
+
+  function isJointSyncField(f) {
+    if (!f || f.type !== "json") return false;
+    if (f.syncJoints === false) return false;
+    if (f.syncJoints) return true;
+    const key = String(f.key || "").toLowerCase();
+    if (
+      key === "start" ||
+      key === "goal" ||
+      key === "start_q" ||
+      key === "goal_q" ||
+      /(^|\.)(start|goal)_?q?$/.test(key)
+    ) {
+      return true;
+    }
+    const label = String(f.label || "");
+    return /起点|终点|\bstart\b|\bgoal\b/i.test(label);
   }
 
   async function connectRobot() {
@@ -2707,12 +2965,19 @@
     setBusy(true);
     setRobotLinkPill("warn", "连接中…");
     try {
+      const tcpPort = parseInt(($("robotTcpPort") && $("robotTcpPort").value) || "8055", 10);
+      const monPort = parseInt(
+        ($("robotMonitorPort") && $("robotMonitorPort").value) || "8056",
+        10
+      );
       const r = await fetch("/api/robot/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           robot_ip: ip,
           dialect: "ec616",
+          robot_tcp_port: tcpPort || 8055,
+          monitor_port: monPort || 8056,
         }),
       });
       const data = await r.json();
@@ -2723,18 +2988,17 @@
         );
       }
       robotConnected = true;
+      liveSyncBooted = true;
       setRobotLinkPill("warn", "已连接·未使能");
       setRobotPhasePill(data.phase || "OPEN", null);
       await refreshRobotStatus();
       setHealth("ok", "机械臂已连接");
       toast("已连接 " + ip + "（需手动 Arm 才使能）", "ok");
-      await refreshCanvas({ fitCamera: true, keepCamera: false });
-      applyLiveJoints(data.q_rad);
-      if (ArmViz && ArmViz.setPaused) ArmViz.setPaused(true);
-      startJointPoll();
+      await resumeLiveJointSync(data.q_rad || null, { fitCamera: true });
       wf({ test: true }, "已连接 · 点 Arm 使能后再写轨迹");
     } catch (err) {
       robotConnected = false;
+      liveSyncBooted = false;
       stopJointPoll();
       setRobotLinkPill("fail", "连接失败");
       refreshRobotStatus();
@@ -2747,6 +3011,9 @@
 
   async function disconnectRobot() {
     stopJointPoll();
+    lastLiveQ = null;
+    liveSyncBooted = false;
+    if (ArmViz && ArmViz.clearLiveJoints) ArmViz.clearLiveJoints();
     try {
       await fetch("/api/robot/disconnect", { method: "POST" });
     } catch (_) {}
@@ -2832,6 +3099,8 @@
     $("btnRobotDisconnect").addEventListener("click", disconnectRobot);
   $("btnRobotArm") && $("btnRobotArm").addEventListener("click", armRobot);
   $("btnRobotDisarm") && $("btnRobotDisarm").addEventListener("click", disarmRobot);
+  $("btnCopyJoints") &&
+    $("btnCopyJoints").addEventListener("click", copyCurrentJoints);
   $("btnRobotSafetyApply") &&
     $("btnRobotSafetyApply").addEventListener("click", applyRobotSafetyConfig);
   $("btnRobotEstop") &&
@@ -2841,7 +3110,10 @@
         const data = await r.json();
         if (!r.ok) throw new Error(JSON.stringify(data.detail || data));
         robotConnected = false;
+        liveSyncBooted = false;
+        lastLiveQ = null;
         stopJointPoll();
+        if (ArmViz && ArmViz.clearLiveJoints) ArmViz.clearLiveJoints();
         if ($("btnRobotEstopClear")) $("btnRobotEstopClear").hidden = false;
         setRobotLinkPill("fail", "急停锁存");
         setRobotPhasePill("FAULT", "ESTOP");

@@ -83,9 +83,11 @@ class Ec616PullBody(BaseModel):
     robot_ip: str | None = Field(
         None, description="控箱 IP；真机必填。不写死实验室地址"
     )
-    e_max_deg: float = Field(3.0, gt=0)
+    e_max_deg: float = Field(
+        8.0, gt=0, description="实测 vs 指令最大关节误差（度）；真机默认 8°"
+    )
     lag_max_s: float = Field(0.2, ge=0)
-    fault_debounce: int = Field(3, ge=1)
+    fault_debounce: int = Field(8, ge=1, description="连续超差次数才报 TRACKING_LAG")
     monitor_stale_s: float = Field(0.5, gt=0.05, le=5.0)
     tracking_bias_rad: float = Field(
         0.0, ge=0, description="R4：dry_run 实测偏置（rad），用于 TRACKING_LAG"
@@ -139,8 +141,15 @@ class Ec616HilBody(BaseModel):
 class RobotConnectBody(BaseModel):
     robot_ip: str = Field(..., min_length=1, description="控箱 IP")
     dialect: str = Field(default="ec616")
-    robot_tcp_port: int = Field(default=54321, ge=1, le=65535)
-    monitor_port: int = Field(default=8056, ge=1, le=65535)
+    robot_tcp_port: int = Field(
+        default=8055,
+        ge=1,
+        le=65535,
+        description="EC616 命令口（Elite SDK 默认 8055；若仅开 54321 也可）",
+    )
+    monitor_port: int = Field(
+        default=8056, ge=1, le=65535, description="EC616 监视口（默认 8056）"
+    )
 
 
 class RobotDisarmBody(BaseModel):
@@ -704,23 +713,54 @@ def create_app(
                 if not commands:
                     raise HTTPException(status_code=400, detail="no EC commands to run")
                 try:
-                    from arm_client.robot_monitor import get_robot_monitor
+                    from arm_client.robot_monitor import (
+                        RobotMonitorError,
+                        get_robot_monitor,
+                    )
 
                     mon = get_robot_monitor()
 
                     def _estop_check() -> bool:
                         return bool(mon.estop_latched())
 
+                    reuse = None
+                    robot_ip = body.robot_ip or None
+                    if not body.dry_run:
+                        st = mon.status()
+                        if st.get("connected"):
+                            try:
+                                reuse = mon.borrow_executor()
+                            except RobotMonitorError as exc:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail={"code": exc.code, "message": exc.message},
+                                ) from exc
+                            if not robot_ip:
+                                robot_ip = st.get("robot_ip")
+                            if not st.get("armed"):
+                                # Export stream usually contains arm/tt_init; still warn early
+                                # if session cannot arm (estop). Soft check only.
+                                pass
+                        elif not robot_ip:
+                            raise HTTPException(
+                                status_code=400,
+                                detail={
+                                    "code": "not_connected",
+                                    "message": "真机执行请先侧栏连接机械臂，或填写 robot_ip",
+                                },
+                            )
+
                     result = run_ec616_pull_commands(
                         commands,
                         dry_run=body.dry_run,
-                        robot_ip=(body.robot_ip or None),
+                        robot_ip=robot_ip,
                         e_max_deg=body.e_max_deg,
                         fault_debounce=body.fault_debounce,
                         monitor_stale_s=body.monitor_stale_s,
                         soft_estop_check=_estop_check,
                         tracking_bias_rad=float(body.tracking_bias_rad or 0.0),
                         inject_estop_at_s=body.inject_estop_at_s,
+                        executor=reuse,
                     )
                 except Ec616ExecutorError as exc:
                     raise HTTPException(

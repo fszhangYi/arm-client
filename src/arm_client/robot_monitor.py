@@ -11,7 +11,12 @@ import threading
 import time
 from typing import Any, Optional
 
-from arm_client.ec616_executor import Ec616ExecutorError, Ec616TtExecutor, probe_tcp
+from arm_client.ec616_executor import (
+    Ec616ExecutorError,
+    Ec616TtExecutor,
+    probe_ec616_command,
+    probe_tcp,
+)
 from arm_client.ec616_safety import ESTOP, FB_LOST, UNREACHABLE, Ec616SafetyGate, SafetyConfig
 
 
@@ -27,7 +32,8 @@ class RobotMonitor:
         self._lock = threading.RLock()
         self._executor: Optional[Ec616TtExecutor] = None
         self._robot_ip = ""
-        self._tcp_port = 54321
+        # Elite EC SDK command 8055 + monitor 8056 (sensors also documents 54321)
+        self._tcp_port = 8055
         self._monitor_port = 8056
         self._dialect = "ec616"
         self._connected = False
@@ -152,12 +158,24 @@ class RobotMonitor:
         with self._lock:
             return bool(self._estop)
 
+    def borrow_executor(self) -> Ec616TtExecutor:
+        """Return the live Ec616TtExecutor for pull-run (do not close it)."""
+        with self._lock:
+            if self._estop:
+                raise RobotMonitorError("estop", "软件急停已锁存，请先清急停")
+            if not self._connected or self._executor is None:
+                raise RobotMonitorError(
+                    "not_connected",
+                    "真机执行请先在侧栏「连接」机械臂（将复用该会话，避免二次占线）",
+                )
+            return self._executor
+
     def connect(
         self,
         *,
         robot_ip: str,
         dialect: str = "ec616",
-        robot_tcp_port: int = 54321,
+        robot_tcp_port: int = 8055,
         monitor_port: int = 8056,
     ) -> dict[str, Any]:
         ip = str(robot_ip or "").strip()
@@ -171,11 +189,26 @@ class RobotMonitor:
                 "unsupported",
                 f"当前仅支持 EC616 监视连接，收到 dialect={dialect}",
             )
-        if not probe_tcp(ip, int(robot_tcp_port)):
+        mon_port = int(monitor_port)
+        # Elite SDK listens on 8055; sensors YAML often says 54321 — accept either.
+        cmd_port = probe_ec616_command(ip, preferred_port=int(robot_tcp_port), timeout=1.2)
+        if cmd_port is None:
+            open_ports = [
+                p
+                for p in sorted({int(robot_tcp_port), mon_port, 54321, 8056, 8055})
+                if probe_tcp(ip, p, timeout=0.8)
+            ]
+            hint = (
+                f"已开端口 {open_ports}"
+                if open_ports
+                else "8055/8056/54321 均未开（可 ping 不等于控制服务已启）"
+            )
             raise RobotMonitorError(
                 UNREACHABLE.lower(),
-                f"TCP {ip}:{robot_tcp_port} 不可达（控箱未开或网段不对）",
+                f"TCP {ip} 命令口不可达（Elite SDK=8055，部分文档写 54321）。{hint}。"
+                "请确认控箱远程控制已开，且无其它客户端占用。",
             )
+        tcp_port = int(cmd_port)
 
         with self._lock:
             self.disconnect_unlocked()
@@ -259,10 +292,19 @@ class RobotMonitor:
     def joints(self) -> dict[str, Any]:
         with self._lock:
             if self._estop:
-                raise RobotMonitorError(ESTOP.lower(), "软件急停已锁存")
+                raise RobotMonitorError(ESTOP.lower(), "软件急停已锁存，请先「清急停」再连接")
             if not self._connected or self._executor is None:
                 raise RobotMonitorError("not_connected", "机械臂未连接")
             try:
+                from arm_client.elite_monitor import monitor_thread_alive
+
+                if self._executor._robot is not None and not monitor_thread_alive(
+                    self._executor._robot
+                ):
+                    raise Ec616ExecutorError(
+                        FB_LOST.lower(),
+                        "8056 监视线程已停，请断开后重新连接",
+                    )
                 q = self._executor.read_joints_rad()
                 self._last_q = list(q)
                 self._last_ts = time.time()
@@ -270,7 +312,11 @@ class RobotMonitor:
             except Ec616ExecutorError as exc:
                 self._last_error = exc.message
                 # OPEN-path reconnect (not while streaming TT).
-                if exc.code.lower() in {FB_LOST.lower(), "monitor"} and not self._executor.armed:
+                if (
+                    exc.code.lower() in {FB_LOST.lower(), "monitor"}
+                    and self._executor is not None
+                    and not self._executor.armed
+                ):
                     recovered = self._try_reconnect_unlocked()
                     if recovered:
                         q = self._last_q
