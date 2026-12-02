@@ -1170,6 +1170,78 @@
     return html;
   }
 
+  function isG9ToppPayload(payload) {
+    return !!(
+      payload &&
+      (payload.module_id === "G9" ||
+        payload.plugin === "g9.topp_lite.v1" ||
+        (payload.report &&
+          payload.report.plugin_kind === "topp_retime" &&
+          payload.report.plugin) ||
+        (payload.plugin_kind === "topp_retime" && payload.plugin))
+    );
+  }
+
+  function visualizeG9Topp(payload, call) {
+    const rep = payload.report || payload || {};
+    const gate = String(
+      rep.gate || (payload && payload.ok ? "PASS" : payload && payload.plugin ? "OK" : "FAIL")
+    );
+    const passGate =
+      gate === "PASS" || gate === "WARN" || gate === "RESTORED" || gate === "OK";
+    let html = `<div class="r1-verdict ${passGate ? "ok" : "fail"}">`;
+    html += `<div class="r1-verdict-title">G9 TOPP ${escapeHtml(gate)}</div>`;
+    html += `<div class="muted">${escapeHtml(
+      rep.ui_blurb || (payload && payload.error) || ""
+    )}</div></div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} ${call.path || "G9"}`));
+    chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
+    const plugin = rep.plugin || payload.plugin;
+    if (plugin) chips.push(chip(String(plugin), "ok"));
+    if (rep.profile) chips.push(chip(`profile=${rep.profile}`, "ok"));
+    if (rep.geometry_fixed) chips.push(chip("geometry=fixed", "ok"));
+    if (rep.compare_only) chips.push(chip("compare_only", "ok"));
+    if (rep.baseline_snapshotted) chips.push(chip("baseline=snap", "ok"));
+    const before =
+      rep.duration_before_s != null
+        ? rep.duration_before_s
+        : payload.duration_before_s;
+    const after =
+      rep.duration_after_s != null
+        ? rep.duration_after_s
+        : payload.duration_after_s;
+    if (before != null) chips.push(chip(`before=${Number(before).toFixed(3)}s`));
+    if (after != null)
+      chips.push(chip(`after=${Number(after).toFixed(3)}s`, "ok"));
+    const ratio =
+      rep.duration_ratio != null ? rep.duration_ratio : payload.duration_ratio;
+    if (ratio != null)
+      chips.push(
+        chip(
+          `ratio=${Number(ratio).toFixed(3)}`,
+          rep.shorter_or_equal !== false ? "ok" : "fail"
+        )
+      );
+    const peaks = rep.peaks || payload.peaks || {};
+    if (peaks.qd_max_rad_s != null)
+      chips.push(chip(`peak|qd|=${Number(peaks.qd_max_rad_s).toFixed(3)}`));
+    if (peaks.qdd_max_rad_s2 != null)
+      chips.push(chip(`peak|qdd|=${Number(peaks.qdd_max_rad_s2).toFixed(3)}`));
+    if (rep.n_waypoints != null) chips.push(chip(`wp=${rep.n_waypoints}`));
+    const ver = (rep.verify || {}).ok;
+    if (ver === true) chips.push(chip("collision=ok", "ok"));
+    else if (ver === false) chips.push(chip("collision=fail", "fail"));
+    const exe = rep.executability;
+    if (exe && exe.ok === true) chips.push(chip("exec=ok", "ok"));
+    else if (exe && exe.ok === false)
+      chips.push(chip(`exec=fail n=${exe.n_faults || "?"}`, "fail"));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+    if (rep.note)
+      html += `<p class="muted recipe-field-hint">${escapeHtml(String(rep.note))}</p>`;
+    return html;
+  }
+
   function isG7SegmentPayload(payload) {
     return !!(
       payload &&
@@ -1608,6 +1680,7 @@
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
     if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
+    if (isG9ToppPayload(payload)) return visualizeG9Topp(payload, call);
     if (isG7SegmentPayload(payload)) return visualizeG7Segments(payload, call);
     if (isG6DiagnosePayload(payload)) return visualizeG6Diagnose(payload, call);
     if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);

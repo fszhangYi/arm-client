@@ -3252,6 +3252,242 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g9",
+      title: "G9 TOPP 重赋时插件",
+      paramsVersion: "2026-12-02-g9b",
+      summary:
+        "旁路插件：规划固定几何 → G9 TOPP-lite（profile/峰值/可执行性）→ 白盒报告 → 可选 restore 基线。不改路径，无力矩；勿与 R9 CHOMP 混淆。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G9 请保持 elite_ec616",
+            },
+          ],
+          after: function (ctx) {
+            ctx.start_q = clone(EC616_R3_START);
+            ctx.goal_q = clone(EC616_R3_GOAL);
+          },
+        },
+        {
+          id: "scene",
+          title: "② 应用空场景",
+          op: "POST /api/scene/catalog/apply",
+          kind: "openapi",
+          defaults: {
+            scene_id: "empty",
+            persist: true,
+            apply_default_pose: false,
+          },
+          fields: [
+            {
+              key: "scene_id",
+              label: "场景",
+              type: "select",
+              options: EC616_G4_SCENES,
+            },
+          ],
+        },
+        {
+          id: "plan",
+          title: "③ 规划路径（几何）",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          expectBodyOk: true,
+          hint: "得到无碰 path；后续 G9 只改时间律",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R3_START),
+              goal: ctx.goal_q || clone(EC616_R3_GOAL),
+              store: true,
+              params: {
+                algorithm: "bi_rrt",
+                seed: 7,
+                max_iterations: 8000,
+                timeout_s: 60,
+                extra: { path_optimize: true, traj_optimize: false },
+              },
+            };
+          },
+          fields: [
+            {
+              key: "start",
+              label: "起点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "R3 短段起点", value: clone(EC616_R3_START) },
+              ],
+            },
+            {
+              key: "goal",
+              label: "终点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "R3 短段终点", value: clone(EC616_R3_GOAL) },
+              ],
+            },
+            {
+              key: "store",
+              label: "写入 last",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g9_plan = p;
+            if (!p || p.success === false)
+              throw new Error((p && p.metrics && p.metrics.message) || "规划未成功");
+          },
+        },
+        {
+          id: "g9_topp",
+          title: "④ G9 TOPP 重赋时",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G9" },
+          expectBodyOk: true,
+          hint: "profile+正反向扫描；期望 gate=PASS/WARN，并带 peaks",
+          defaults: {
+            params: {
+              profile: "demo",
+              dt: 0.02,
+              densify_step: 0.08,
+              store: true,
+              verify_collision: true,
+              check_executable: true,
+              snapshot_baseline: true,
+              compare_only: false,
+            },
+          },
+          fields: [
+            {
+              key: "params.profile",
+              label: "限幅 profile",
+              type: "select",
+              options: ["lab", "demo", "aggressive"],
+              hint: "lab=0.4/0.5 · demo=0.8/1.2 · aggressive=1.2/2.0",
+            },
+            {
+              key: "params.v_max",
+              label: "v_max 覆盖 (可选)",
+              type: "number",
+              step: 0.1,
+              optional: true,
+              presets: [
+                { label: "用 profile", value: null },
+                { label: "0.8", value: 0.8 },
+                { label: "0.4 实验室", value: 0.4 },
+              ],
+            },
+            {
+              key: "params.a_max",
+              label: "a_max 覆盖 (可选)",
+              type: "number",
+              step: 0.1,
+              optional: true,
+              presets: [
+                { label: "用 profile", value: null },
+                { label: "1.2", value: 1.2 },
+                { label: "0.5 实验室", value: 0.5 },
+              ],
+            },
+            {
+              key: "params.dt",
+              label: "采样 dt (s)",
+              type: "number",
+              step: 0.005,
+            },
+            {
+              key: "params.check_executable",
+              label: "R3 可执行性",
+              type: "boolean",
+            },
+            {
+              key: "params.compare_only",
+              label: "仅对比不覆盖",
+              type: "boolean",
+            },
+            {
+              key: "params.store",
+              label: "写入 last_trajectory",
+              type: "boolean",
+            },
+            {
+              key: "params.verify_collision",
+              label: "碰撞复核",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g9_topp = p;
+            var rep = (p && p.report) || {};
+            var gate = String(rep.gate || "");
+            if (gate !== "PASS" && gate !== "WARN")
+              throw new Error(
+                "期望 gate=PASS/WARN，得到 " + gate + " · " + (rep.ui_blurb || "")
+              );
+            if (String(rep.plugin || "") !== "g9.topp_lite.v1")
+              throw new Error(
+                "期望 plugin=g9.topp_lite.v1，得到 " + (rep.plugin || "?")
+              );
+            if (!(rep.duration_after_s > 0))
+              throw new Error("TOPP 未返回有效 duration_after_s");
+            if (!rep.peaks || rep.peaks.qd_max_rad_s == null)
+              throw new Error("期望报告含 peaks.qd_max_rad_s");
+            if (!rep.baseline_snapshotted && !rep.compare_only)
+              throw new Error("期望 baseline_snapshotted=true（供 restore）");
+          },
+        },
+        {
+          id: "g9_last",
+          title: "⑤ 读取白盒 TOPP 报告",
+          op: "GET /api/plan/last/topp-retime",
+          kind: "openapi",
+          expectBodyOk: false,
+          hint: "核对 last_g9_topp 与 ④ 一致",
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g9_last = p;
+            if (!p || String(p.plugin || "") !== "g9.topp_lite.v1")
+              throw new Error("白盒 last/topp-retime 缺 plugin");
+            if (!(p.duration_after_s > 0))
+              throw new Error("白盒报告缺 duration_after_s");
+          },
+        },
+        {
+          id: "g9_restore",
+          title: "⑥ 恢复基线轨迹",
+          op: "POST /api/plan/topp-retime/restore",
+          kind: "openapi",
+          expectBodyOk: true,
+          hint: "把 last_trajectory 换回 G9 前快照",
+          defaults: {},
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g9_restore = p;
+            var rep = (p && p.report) || {};
+            if (String(rep.gate || "") !== "RESTORED")
+              throw new Error(
+                "期望 gate=RESTORED，得到 " + (rep.gate || "?") + " · " + (rep.ui_blurb || "")
+              );
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
