@@ -2776,6 +2776,293 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g6",
+      title: "G6 规划诊断与换种子",
+      paramsVersion: "2026-12-02-g6",
+      summary:
+        "服务端诊断：双墙场景故意饿死规划 → G6 出原因码+冻结包 → 换种子重试放宽参数 → RETRY_PASS。差在可运营失败与参数冻结。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G6 请保持 elite_ec616",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            ctx.start_q = clone(EC616_R5_DEMO_START);
+            ctx.goal_q = clone(EC616_R5_DEMO_GOAL);
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.profile_start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.profile_goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "scene",
+          title: "② 应用双墙场景",
+          op: "POST /api/scene/catalog/apply",
+          kind: "openapi",
+          hint: "挡住直线，迫使 RRT；后续饿死迭代才会稳定失败",
+          defaults: {
+            scene_id: "dual_wall",
+            persist: true,
+            apply_default_pose: false,
+          },
+          fields: [
+            {
+              key: "scene_id",
+              label: "场景",
+              type: "select",
+              options: EC616_G4_SCENES,
+            },
+            {
+              key: "persist",
+              label: "持久化 scene",
+              type: "boolean",
+            },
+          ],
+        },
+        {
+          id: "plan_fail",
+          title: "③ 故意失败规划",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          expectBodyOk: false,
+          hint: "极紧 timeout/iterations；期望 success=false（失败即通过）",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              store: true,
+              params: {
+                algorithm: "bi_rrt",
+                seed: 7,
+                max_iterations: 1,
+                timeout_s: 0.05,
+                extra: {
+                  path_optimize: false,
+                  traj_optimize: false,
+                  collision_replan_attempts: 1,
+                },
+              },
+            };
+          },
+          paramActions: [
+            {
+              id: "starve",
+              label: "恢复饿死参数",
+              apply: function (params) {
+                params.store = true;
+                if (!params.params) params.params = {};
+                params.params.max_iterations = 1;
+                params.params.timeout_s = 0.05;
+                params.params.seed = 7;
+                if (!params.params.extra) params.params.extra = {};
+                params.params.extra.collision_replan_attempts = 1;
+                params.params.extra.path_optimize = false;
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "start",
+              label: "起点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "双墙演示起点", value: clone(EC616_R5_DEMO_START) },
+              ],
+            },
+            {
+              key: "goal",
+              label: "终点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              presets: [
+                { label: "双墙演示终点", value: clone(EC616_R5_DEMO_GOAL) },
+              ],
+            },
+            {
+              key: "params.seed",
+              label: "seed",
+              type: "number",
+            },
+            {
+              key: "params.max_iterations",
+              label: "max_iterations",
+              type: "number",
+              step: 1,
+              presets: [
+                { label: "1（饿死）", value: 1 },
+                { label: "8000", value: 8000 },
+              ],
+            },
+            {
+              key: "params.timeout_s",
+              label: "timeout_s",
+              type: "number",
+              step: 0.01,
+              presets: [
+                { label: "0.05", value: 0.05 },
+                { label: "60", value: 60 },
+              ],
+            },
+            {
+              key: "store",
+              label: "写入 last",
+              type: "boolean",
+              hint: "必须开，G6 读 last_result / last_plan_params",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g6_plan_fail =
+              window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g6_diagnose",
+          title: "④ G6 诊断（冻结包）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G6" },
+          expectBodyOk: true,
+          hint: "期望 gate=DIAGNOSED，reason_codes 含 TIMEOUT/NO_PATH/COLLISION 等",
+          defaults: { params: {} },
+          fields: [
+            {
+              key: "params.reseed_retry",
+              label: "换种子重试",
+              type: "boolean",
+              hint: "本步保持关，只诊断",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g6_diagnose = p;
+            var rep = (p && p.report) || {};
+            var codes = rep.reason_codes || [];
+            if (!codes.length)
+              throw new Error("G6 未返回 reason_codes");
+            if (codes.length === 1 && codes[0] === "OK")
+              throw new Error("期望失败诊断码，却得到 OK（上一步规划是否真失败？）");
+            if (String(rep.gate || "") !== "DIAGNOSED")
+              throw new Error("期望 gate=DIAGNOSED，得到 " + (rep.gate || "?"));
+          },
+        },
+        {
+          id: "g6_reseed",
+          title: "⑤ G6 换种子重试",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G6" },
+          expectBodyOk: true,
+          hint: "reseed_retry：放宽 timeout/iters，seed+=stride；期望 RETRY_PASS",
+          defaults: {
+            params: {
+              reseed_retry: true,
+              seed_stride: 10007,
+              timeout_s: 60,
+              max_iterations: 8000,
+              path_optimize: true,
+            },
+          },
+          fields: [
+            {
+              key: "params.reseed_retry",
+              label: "换种子重试",
+              type: "boolean",
+            },
+            {
+              key: "params.new_seed",
+              label: "指定 new_seed",
+              type: "number",
+              hint: "空= last_seed + stride",
+              placeholder: "可选",
+            },
+            {
+              key: "params.seed_stride",
+              label: "seed_stride",
+              type: "number",
+              step: 1,
+              presets: [
+                { label: "10007", value: 10007 },
+                { label: "1", value: 1 },
+              ],
+            },
+            {
+              key: "params.timeout_s",
+              label: "重试 timeout_s",
+              type: "number",
+              step: 5,
+              presets: [
+                { label: "60", value: 60 },
+                { label: "120", value: 120 },
+              ],
+            },
+            {
+              key: "params.max_iterations",
+              label: "重试 max_iterations",
+              type: "number",
+              step: 1000,
+              presets: [
+                { label: "8000", value: 8000 },
+                { label: "15000", value: 15000 },
+              ],
+            },
+            {
+              key: "params.path_optimize",
+              label: "R5 path_optimize",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g6_reseed = p;
+            var rep = (p && p.report) || {};
+            if (String(rep.gate || "") !== "RETRY_PASS")
+              throw new Error(
+                "期望 gate=RETRY_PASS，得到 " +
+                  (rep.gate || "?") +
+                  " · " +
+                  ((rep.reason_codes || []).join(",") || "")
+              );
+          },
+        },
+        {
+          id: "g6_ok",
+          title: "⑥ 再诊断（应 OK）",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G6" },
+          expectBodyOk: true,
+          hint: "确认冻结包现为成功规划",
+          defaults: { params: {} },
+          fields: [],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g6_ok = p;
+            var codes = ((p && p.report) || {}).reason_codes || [];
+            if (codes.indexOf("OK") < 0)
+              throw new Error(
+                "期望 reason_codes 含 OK，得到 " + (codes.join(",") || "?")
+              );
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {

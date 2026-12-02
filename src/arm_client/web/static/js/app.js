@@ -1099,6 +1099,77 @@
     return html;
   }
 
+  function isG6DiagnosePayload(payload) {
+    return !!(
+      payload &&
+      (payload.module_id === "G6" ||
+        (payload.report &&
+          Array.isArray(payload.report.reason_codes) &&
+          payload.report.plan_params != null))
+    );
+  }
+
+  function visualizeG6Diagnose(payload, call) {
+    const rep = payload.report || {};
+    const gate = String(rep.gate || (payload.ok ? "DIAGNOSED" : "NO_PLAN"));
+    const passGate = gate === "DIAGNOSED" || gate === "RETRY_PASS" || gate === "OK";
+    let html = `<div class="r1-verdict ${
+      passGate ? "ok" : gate === "NO_PLAN" ? "" : "fail"
+    }">`;
+    html += `<div class="r1-verdict-title">G6 规划诊断 ${escapeHtml(gate)}</div>`;
+    html += `<div class="muted">${escapeHtml(rep.ui_blurb || payload.error || "")}</div></div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G6/run`));
+    chips.push(chip(`gate=${gate}`, passGate ? "ok" : "fail"));
+    const codes = Array.isArray(rep.reason_codes) ? rep.reason_codes : [];
+    codes.forEach(function (c) {
+      chips.push(
+        chip(String(c), c === "OK" ? "ok" : c === "NO_LAST_PLAN" ? "" : "fail")
+      );
+    });
+    const pp = rep.plan_params || {};
+    if (pp.algorithm) chips.push(chip(`algo=${pp.algorithm}`));
+    if (pp.seed_used != null) chips.push(chip(`seed_used=${pp.seed_used}`));
+    else if (pp.seed != null) chips.push(chip(`seed=${pp.seed}`));
+    if (pp.path_optimize != null) chips.push(chip(`R5=${!!pp.path_optimize}`));
+    if (pp.traj_optimize != null) chips.push(chip(`R9=${!!pp.traj_optimize}`));
+    if (pp.timeout_s != null) chips.push(chip(`timeout=${pp.timeout_s}s`));
+    if (pp.max_iterations != null) chips.push(chip(`iters=${pp.max_iterations}`));
+    if (pp.profile_id) chips.push(chip(`profile=${pp.profile_id}`));
+    if (pp.scene_id) chips.push(chip(`scene=${pp.scene_id}`));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+
+    const sum = rep.result_summary || {};
+    if (sum && (sum.message || sum.n_waypoints != null)) {
+      html += `<div class="subhead">最近规划</div><div class="viz-chips">`;
+      html += chip(`ok=${!!sum.ok}`, sum.ok ? "ok" : "fail");
+      if (sum.n_waypoints != null) html += chip(`wp=${sum.n_waypoints}`);
+      if (sum.planning_time_ms != null)
+        html += chip(`t=${Number(sum.planning_time_ms).toFixed(0)}ms`);
+      if (sum.message)
+        html += chip(String(sum.message).slice(0, 80));
+      html += `</div>`;
+    }
+
+    const chain = Array.isArray(rep.retry_chain) ? rep.retry_chain : [];
+    if (chain.length) {
+      html += tableFromArray(
+        chain.map(function (r, i) {
+          return {
+            i: i,
+            from: r.from_seed,
+            to: r.to_seed,
+            ok: r.ok === true ? "✓" : r.ok === false ? "✗" : "",
+            wp: r.n_waypoints != null ? r.n_waypoints : "",
+            msg: r.message || r.error || "",
+          };
+        }),
+        "retry_chain"
+      );
+    }
+    return html;
+  }
+
   function visualizeG3Gate(payload, call) {
     const rep = payload.report || {};
     const gate = String(rep.gate || (payload.ok ? "PASS" : "REJECT"));
@@ -1476,6 +1547,7 @@
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
     if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
+    if (isG6DiagnosePayload(payload)) return visualizeG6Diagnose(payload, call);
     if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);
     if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);
     if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
@@ -3532,10 +3604,11 @@
     if (rj && typeof rj === "object") {
       const bodyOk =
         rj.ok !== false &&
+        rj.success !== false &&
         rj.trajectory_executable_ok !== false &&
         !(typeof rj.n_faults === "number" && rj.n_faults > 0);
       if (step.expectBodyOk === false) {
-        // R3/G3/G4: intentional reject — body must fail for the recipe step to pass.
+        // R3/G3/G4/G6: intentional reject — body must fail for the recipe step to pass.
         if (bodyOk) {
           const gate =
             rj.report && rj.report.gate != null ? String(rj.report.gate) : "";
@@ -3544,11 +3617,13 @@
             rj.module_id === "G5" ||
             (rj.report && (rj.report.trials || rj.report.points))
               ? "FAIL"
-              : "REJECT";
+              : rj.success === false
+                ? "规划失败"
+                : "REJECT";
           throw new Error(
             gate
               ? "期望门槛/门禁 " + want + "，但返回 gate=" + gate
-              : "期望本步失败（门禁/限幅/门槛自检），但返回 ok=true；请确认参数已收紧"
+              : "期望本步失败（门禁/限幅/门槛/规划自检），但返回成功；请确认参数已收紧"
           );
         }
         // ok=false is success for this step — do not fall through to G+ error throw.
