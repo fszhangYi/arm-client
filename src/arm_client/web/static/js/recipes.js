@@ -1326,6 +1326,170 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g1",
+      title: "G1 交卷分析（Client 备料）",
+      summary:
+        "Client 准备材料：加载 → 规划 → 导出 → pull-run 采数 → POST G1/analyze。默认 dry_run 可演示；服务端不伪造 measured。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
+        },
+        {
+          id: "plan",
+          title: "② 规划路径",
+          op: "POST /api/plan/run",
+          kind: "openapi",
+          defaults: function (ctx) {
+            return {
+              start: ctx.start_q || clone(EC616_R5_DEMO_START),
+              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
+              params: { algorithm: "bi_rrt", seed: 7 },
+              store: true,
+            };
+          },
+          fields: [
+            { key: "start", label: "start", type: "json", syncJoints: true },
+            { key: "goal", label: "goal", type: "json", syncJoints: true },
+            { key: "params", label: "params", type: "json" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.plan_brief = {
+              ok: p.ok,
+              algorithm: (p.params && p.params.algorithm) || (p.result && p.result.algorithm),
+              message: p.message || (p.result && p.result.message),
+            };
+          },
+        },
+        {
+          id: "export",
+          title: "③ 导出 EC 契约",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "adapter_id",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            { key: "max_commands", label: "max_commands", type: "number" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.nominal = p.nominal || [];
+            ctx.export = p;
+          },
+        },
+        {
+          id: "pull",
+          title: "④ Client 执行采数",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint: "真机：勾选「真机执行」+ 连接/Arm；取消 dry_run。analyze=false 把 measured 留给 G1",
+          defaults: function (ctx, opts) {
+            var body = {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: !opts.live,
+              analyze: false,
+              adapter_id: "ec616_tt",
+              e_max_deg: 5,
+              fault_debounce: 5,
+              monitor_stale_s: 0.5,
+              tt_overrun_s: 2.0,
+              tt_lead_samples: 6,
+              commands: ctx.commands || null,
+            };
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
+            return body;
+          },
+          fields: [
+            {
+              key: "dry_run",
+              label: "dry_run（勾选=仿真不写真机）",
+              type: "boolean",
+              hint: "真机请取消勾选，或勾选顶栏「真机执行」",
+            },
+            { key: "analyze", label: "analyze（建议 false，交卷给 G1）", type: "boolean" },
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            { key: "robot_ip", label: "robot_ip（可空=用侧栏已连接 IP）", type: "string" },
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            {
+              key: "tt_overrun_s",
+              label: "tt_overrun_s（落后容差秒）",
+              type: "number",
+              hint: "墙钟落后规划超过该值 → TT_OVERRUN；真机建议 1–3",
+            },
+            {
+              key: "tt_lead_samples",
+              label: "tt_lead_samples（缓冲超前点数）",
+              type: "number",
+            },
+            { key: "commands", label: "commands", type: "json" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            var ex = p.execution || p;
+            ctx.measured = ex.measured || (p.execution && p.execution.measured) || [];
+            ctx.stop_reason = ex.stop_reason || p.stop_reason;
+            ctx.pull = p;
+            var cfg = (ex && ex.config) || (p.execution && p.execution.config) || {};
+            if (cfg.e_max_deg != null) ctx.pull_e_max_deg = cfg.e_max_deg;
+            if (cfg.fault_debounce != null)
+              ctx.pull_fault_debounce = cfg.fault_debounce;
+          },
+        },
+        {
+          id: "g1_analyze",
+          title: "⑤ G1 交卷分析",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G1" },
+          hint: "把 Client 采到的 measured + nominal 交给服务端分析",
+          defaults: function (ctx) {
+            return {
+              materials: {
+                adapter_id: "ec616_tt",
+                measured: ctx.measured || [],
+                nominal: ctx.nominal || [],
+                commands: ctx.commands || [],
+                plan: ctx.plan_brief || null,
+                stop_reason: ctx.stop_reason || null,
+                // Match live pull gate; 3° rejects most real EC616 streams.
+                e_max_deg:
+                  ctx.pull_e_max_deg != null ? ctx.pull_e_max_deg : 8,
+                fault_debounce:
+                  ctx.pull_fault_debounce != null
+                    ? ctx.pull_fault_debounce
+                    : 8,
+                lag_max_s: 0.35,
+              },
+            };
+          },
+          fields: [{ key: "materials", label: "materials", type: "json" }],
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -1335,6 +1499,7 @@
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
       else if (/_r8_/.test(r.id)) badge = "R8";
+      else if (/gplus/.test(r.id)) badge = "G+";
       else if (/_r5_r9_/.test(r.id)) badge = "R5+R9";
       else if (/_r5_/.test(r.id)) badge = "R5";
       return {
