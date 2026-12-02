@@ -99,6 +99,12 @@ PREREQS: dict[str, list[str]] = {
     "POST /api/r8/launch": ["GET /api/r8/status"],
     "POST /api/r8/stop": ["GET /api/r8/status"],
     "POST /api/r8/recipes/{recipe_id}/run": ["GET /api/r8/recipes"],
+    "GET /api/gplus/modules/{module_id}": ["GET /api/gplus/modules"],
+    "POST /api/gplus/modules/{module_id}/run": ["GET /api/gplus/modules"],
+    "POST /api/gplus/modules/{module_id}/analyze": ["GET /api/gplus/modules"],
+    "POST /api/gplus/modules/{module_id}/run-offline": ["GET /api/gplus/modules"],
+    "POST /api/gplus/batch-offline": ["GET /api/gplus/modules"],
+    "POST /api/gplus/run-g17": ["GET /api/gplus/modules"],
 }
 
 
@@ -180,6 +186,8 @@ def list_cases(
         "scene": 4,
         "plan": 5,
         "execution": 6,
+        "gplus": 7,
+        "r8": 8,
     }
     cases.sort(key=lambda c: (group_order.get(c.step.group, 99), c.key))
     return cases
@@ -405,14 +413,33 @@ def run_case(
         profile_id=profile_id, include_shutdown=True, include_compare=True
     )
     if op_key not in indexed:
-        return {
-            "ok": False,
-            "error": f"unknown op: {op_key}",
-            "op": op_key,
-            "prereq_results": [],
-            "result": None,
-            "context": _ctx_public(ctx),
-        }
+        # Recipe / ad-hoc: allow METHOD /path when caller supplies a body
+        # (path params still applied). Avoids "unknown op" for new Planner APIs
+        # before they are mirrored into build_suite.
+        parts = str(op_key).split(" ", 1)
+        if body_provided and len(parts) == 2 and parts[1].startswith("/"):
+            method, path_tmpl = parts[0].upper(), parts[1]
+            indexed = dict(indexed)
+            indexed[op_key] = Step(
+                id=f"adhoc.{method}.{path_tmpl}",
+                title=op_key,
+                method=method,
+                path=path_tmpl,
+                openapi_op=op_key,
+                group="adhoc",
+                body=body if isinstance(body, dict) else {},
+                expect={200, 201, 204, 400, 404, 409, 422},
+                optional=False,
+            )
+        else:
+            return {
+                "ok": False,
+                "error": f"unknown op: {op_key}",
+                "op": op_key,
+                "prereq_results": [],
+                "result": None,
+                "context": _ctx_public(ctx),
+            }
 
     if op_key == "POST /api/shutdown" and not allow_destructive:
         return {

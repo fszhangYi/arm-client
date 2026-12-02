@@ -486,6 +486,8 @@ def run_ec616_pull_commands(
     soft_estop_check: Optional[Any] = None,
     tracking_bias_rad: float = 0.0,
     inject_estop_at_s: Optional[float] = None,
+    tt_overrun_s: Optional[float] = None,
+    tt_lead_samples: float = 6.0,
     executor: Optional[Ec616TtExecutor] = None,
 ) -> dict[str, Any]:
     """Execute exported EC dialect commands; return measured frames for analyze.
@@ -493,6 +495,11 @@ def run_ec616_pull_commands(
     R4 inject hooks (dry_run / software HIL):
       tracking_bias_rad — add to measured q before tracking check (→ TRACKING_LAG)
       inject_estop_at_s — wall-clock soft estop after N seconds of the pull loop
+
+    TT pacing:
+      tt_overrun_s — abort if wall clock lags planned t by more than this
+        (default max(2.0, 250·tt_t)); prevents burst-dump to goal
+      tt_lead_samples — keep this many TT cycles ahead in the servo buffer
 
     Pass ``executor`` to reuse an already-open RobotMonitor session (Elite often
     rejects a second EC connection). Borrowed executors are not closed.
@@ -504,6 +511,11 @@ def run_ec616_pull_commands(
     mon = 8056 if monitor_port is None else int(monitor_port)
     period = 0.008 if tt_t is None else _normalize_tt_t_s(tt_t)
     max_d = 2.0 if max_delta_deg is None else float(max_delta_deg)
+    lead_n = max(0.0, float(tt_lead_samples))
+    if tt_overrun_s is None:
+        overrun_lim = max(2.0, 250.0 * period)
+    else:
+        overrun_lim = max(float(period), float(tt_overrun_s))
     resp = 0
     duration_hint = 0.0
     for c in commands:
@@ -762,7 +774,7 @@ def run_ec616_pull_commands(
                 # Keep ~LEAD samples ahead of wall-clock so Elite TT buffer
                 # never underruns (underrun → jerk/bang + TRACKING_LAG).
                 # Still enforce ≥0.95·tt_t between writes to avoid overflow dump.
-                lead = 6.0 * period
+                lead = lead_n * period
                 if stream_t0_nom is not None and t_nom >= stream_t0_nom:
                     elapsed_nom = t_nom - stream_t0_nom
                 else:
@@ -777,13 +789,17 @@ def run_ec616_pull_commands(
                 if wait > 0:
                     time.sleep(wait)
                 # Behind the *consumer* schedule (not the lead schedule).
+                # Windows TT_add + joint read often > tt_t (8ms); mild lag is
+                # normal. Abort only past tt_overrun_s (burst-dump risk).
                 behind = time.perf_counter() - (stream_wall0 + elapsed_nom)
-                if behind > 20.0 * period:
+                if behind > overrun_lim:
                     stop_reason = "TT_OVERRUN"
                     faults.append(
-                        f"tt_overrun behind={behind:.3f}s (risk of buffer dump→goal)"
+                        f"tt_overrun behind={behind:.3f}s > limit={overrun_lim:.3f}s "
+                        f"(risk of buffer dump→goal)"
                     )
                     break
+                # Mild lag: never catch up faster than one point / period.
                 try:
                     ex.write_joints_rad(q)
                     last_write_wall = time.perf_counter()
@@ -879,6 +895,8 @@ def run_ec616_pull_commands(
             "robot_tcp_port": tcp,
             "monitor_port": mon,
             "tt_t": period,
+            "tt_overrun_s": overrun_lim,
+            "tt_lead_samples": lead_n,
             "max_delta_deg": max_d,
             "e_max_deg": e_max_deg,
             "fault_debounce": fault_debounce,

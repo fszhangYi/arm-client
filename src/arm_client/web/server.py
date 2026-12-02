@@ -95,6 +95,20 @@ class Ec616PullBody(BaseModel):
     inject_estop_at_s: float | None = Field(
         None, ge=0, description="R4：墙钟秒后软件急停"
     )
+    tt_overrun_s: float | None = Field(
+        None,
+        gt=0,
+        description=(
+            "TT 墙钟落后规划超过该秒数则 TT_OVERRUN；"
+            "默认 max(2.0, 250·tt_t)。Windows 真机建议 ≥1"
+        ),
+    )
+    tt_lead_samples: float = Field(
+        6.0,
+        ge=0,
+        le=50,
+        description="透传缓冲超前点数（×tt_t）；过小易欠载抖动，过大易塞满缓冲",
+    )
 
 
 class Ec616HilMutateBody(BaseModel):
@@ -760,6 +774,8 @@ def create_app(
                         soft_estop_check=_estop_check,
                         tracking_bias_rad=float(body.tracking_bias_rad or 0.0),
                         inject_estop_at_s=body.inject_estop_at_s,
+                        tt_overrun_s=body.tt_overrun_s,
+                        tt_lead_samples=float(body.tt_lead_samples),
                         executor=reuse,
                     )
                 except Ec616ExecutorError as exc:

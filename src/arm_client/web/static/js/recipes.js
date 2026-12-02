@@ -171,6 +171,8 @@
               e_max_deg: 8,
               fault_debounce: 8,
               monitor_stale_s: 0.5,
+              tt_overrun_s: 2.0,
+              tt_lead_samples: 6,
               commands: ctx.commands || null,
             };
             if (opts.robot_ip) body.robot_ip = opts.robot_ip;
@@ -194,6 +196,18 @@
             },
             { key: "fault_debounce", label: "fault_debounce", type: "number" },
             { key: "monitor_stale_s", label: "monitor_stale_s", type: "number" },
+            {
+              key: "tt_overrun_s",
+              label: "tt_overrun_s（落后容差秒）",
+              type: "number",
+              hint: "墙钟落后规划超过该值 → TT_OVERRUN；真机建议 1–3",
+            },
+            {
+              key: "tt_lead_samples",
+              label: "tt_lead_samples（缓冲超前点数）",
+              type: "number",
+              hint: "透传缓冲超前 ×tt_t；默认 6",
+            },
             { key: "timeout_s", label: "timeout_s", type: "number" },
             { key: "commands", label: "commands（可 Raw 编辑）", type: "json" },
           ],
@@ -1155,6 +1169,8 @@
               e_max_deg: 5,
               fault_debounce: 5,
               monitor_stale_s: 0.5,
+              tt_overrun_s: 2.0,
+              tt_lead_samples: 6,
               commands: ctx.commands || null,
             };
             if (opts.robot_ip) body.robot_ip = opts.robot_ip;
@@ -1171,6 +1187,17 @@
             { key: "adapter_id", label: "adapter_id", type: "string" },
             { key: "robot_ip", label: "robot_ip（可空=用侧栏已连接 IP）", type: "string" },
             { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            {
+              key: "tt_overrun_s",
+              label: "tt_overrun_s（落后容差秒）",
+              type: "number",
+              hint: "墙钟落后规划超过该值 → TT_OVERRUN；真机建议 1–3",
+            },
+            {
+              key: "tt_lead_samples",
+              label: "tt_lead_samples（缓冲超前点数）",
+              type: "number",
+            },
             { key: "commands", label: "commands", type: "json" },
           ],
           after: function (ctx, data) {
@@ -1179,6 +1206,10 @@
             ctx.measured = ex.measured || (p.execution && p.execution.measured) || [];
             ctx.stop_reason = ex.stop_reason || p.stop_reason;
             ctx.pull = p;
+            var cfg = (ex && ex.config) || (p.execution && p.execution.config) || {};
+            if (cfg.e_max_deg != null) ctx.pull_e_max_deg = cfg.e_max_deg;
+            if (cfg.fault_debounce != null)
+              ctx.pull_fault_debounce = cfg.fault_debounce;
           },
         },
         {
@@ -1197,7 +1228,14 @@
                 commands: ctx.commands || [],
                 plan: ctx.plan_brief || null,
                 stop_reason: ctx.stop_reason || null,
-                e_max_deg: 3,
+                // Match live pull gate; 3° rejects most real EC616 streams.
+                e_max_deg:
+                  ctx.pull_e_max_deg != null ? ctx.pull_e_max_deg : 8,
+                fault_debounce:
+                  ctx.pull_fault_debounce != null
+                    ? ctx.pull_fault_debounce
+                    : 8,
+                lag_max_s: 0.35,
               },
             };
           },
@@ -1296,6 +1334,43 @@
         merged.commands = ctx.commands;
       } else {
         merged.commands = null;
+      }
+    }
+    // G1 analyze: never keep a stale empty materials.measured from the first
+    // resolveParams (deepMerge lets [] overwrite fresh ctx after pull).
+    if (
+      step.id === "g1_analyze" ||
+      String(step.op || "").indexOf("/api/gplus/modules/") >= 0
+    ) {
+      if (!merged.materials || typeof merged.materials !== "object") {
+        merged.materials = {};
+      }
+      if (ctx && Array.isArray(ctx.measured) && ctx.measured.length) {
+        merged.materials.measured = ctx.measured;
+      }
+      if (ctx && Array.isArray(ctx.nominal) && ctx.nominal.length) {
+        merged.materials.nominal = ctx.nominal;
+      }
+      if (ctx && Array.isArray(ctx.commands) && ctx.commands.length) {
+        merged.materials.commands = ctx.commands;
+      }
+      if (ctx && ctx.stop_reason != null) {
+        merged.materials.stop_reason = ctx.stop_reason;
+      }
+      if (ctx && ctx.plan_brief) {
+        merged.materials.plan = ctx.plan_brief;
+      }
+      if (ctx && ctx.pull_e_max_deg != null) {
+        merged.materials.e_max_deg = ctx.pull_e_max_deg;
+      } else if (
+        merged.materials.e_max_deg == null ||
+        Number(merged.materials.e_max_deg) < 5
+      ) {
+        // Avoid sticky recipe cache keeping the old lab-tight 3°.
+        merged.materials.e_max_deg = 8;
+      }
+      if (ctx && ctx.pull_fault_debounce != null) {
+        merged.materials.fault_debounce = ctx.pull_fault_debounce;
       }
     }
     return merged;

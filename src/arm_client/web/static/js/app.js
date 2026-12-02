@@ -2374,6 +2374,32 @@
         "步骤失败";
       throw new Error(err);
     }
+    // G+ analyze: HTTP/case may pass while module report says ok:false
+    // (e.g. missing measured). Surface as step failure.
+    const rj =
+      (Recipes && Recipes.responseJson(data)) ||
+      (data.result && data.result.call && data.result.call.response_json) ||
+      null;
+    if (
+      rj &&
+      typeof rj === "object" &&
+      rj.ok === false &&
+      (rj.error || rj.module_id)
+    ) {
+      const tr = (rj.report && rj.report.tracking) || {};
+      const bits = [
+        String(rj.error || "G+ 分析未通过"),
+        tr.peak_e_q_max_deg != null ? "peak_e=" + tr.peak_e_q_max_deg + "°" : null,
+        tr.thresholds && tr.thresholds.e_max_deg != null
+          ? "e_max=" + tr.thresholds.e_max_deg + "°"
+          : null,
+        tr.fault ? "fault=" + tr.fault : null,
+        tr.stop_reason ? "stop=" + tr.stop_reason : null,
+      ].filter(Boolean);
+      const err = new Error(bits.join(" · "));
+      err.gplusReport = rj;
+      throw err;
+    }
     if (step.after) step.after(recipeCtx, data);
     return data;
   }
@@ -2521,6 +2547,18 @@
         );
         if (pull) refreshStepParamsFromDefaults(pull);
       }
+      // After pull, force G1 materials from ctx (drop sticky empty measured).
+      if (
+        step.id === "pull" ||
+        String(step.localPath || "").indexOf("pull-run") >= 0
+      ) {
+        const g1 = (recipe.steps || []).find(
+          (s) =>
+            s.id === "g1_analyze" ||
+            String(s.op || "").indexOf("/api/gplus/modules/") >= 0
+        );
+        if (g1) refreshStepParamsFromDefaults(g1);
+      }
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;
       const call = packed.call || null;
@@ -2555,7 +2593,10 @@
       }
       return true;
     } catch (err) {
-      const failPayload = { ok: false, error: String(err.message || err) };
+      const failPayload =
+        err && err.gplusReport
+          ? Object.assign({ ok: false, error: String(err.message || err) }, err.gplusReport)
+          : { ok: false, error: String(err.message || err) };
       recipeResults[step.id] = {
         title: step.title,
         ok: false,
