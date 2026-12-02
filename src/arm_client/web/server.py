@@ -787,10 +787,19 @@ def create_app(
             _last_case = out
             if history_run_id:
                 out["history_run_id"] = history_run_id
-            _history_finish_run(history_run_id, bool(out.get("ok")), body.history_finish)
+            # Auto-finish single-shot unit runs; recipe runs finish via history_finish/UI.
+            kind = (body.history_kind or "").strip().lower()
+            finish = bool(body.history_finish) or (
+                kind == "unit" and not body.history_run_id
+            )
+            _history_finish_run(history_run_id, bool(out.get("ok")), finish)
             return out
         except Exception as exc:
-            _history_finish_run(history_run_id, False, body.history_finish)
+            kind = (body.history_kind or "").strip().lower()
+            finish = bool(body.history_finish) or (
+                kind == "unit" and not body.history_run_id
+            )
+            _history_finish_run(history_run_id, False, finish)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             _run_lock.release()
