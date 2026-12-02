@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from arm_client.http_client import ArmHttp
 from arm_client.runner import StepResult, run_suite
@@ -252,6 +252,9 @@ def draft_request(
     }
 
 
+HistoryStepHook = Callable[[StepResult], None]
+
+
 def _run_step(
     http: ArmHttp,
     step: Step,
@@ -262,6 +265,7 @@ def _run_step(
     path_params: dict[str, Any] | None = None,
     use_body_override: bool = False,
     use_params_override: bool = False,
+    on_step: HistoryStepHook | None = None,
 ) -> StepResult:
     if step.skip_if is not None and not (
         use_body_override or use_params_override or path_params
@@ -269,7 +273,7 @@ def _run_step(
         # manual runs still honor skip only when no explicit overrides? prefer always try when manual
         reason = step.skip_if(ctx)
         if reason:
-            return StepResult(
+            skipped = StepResult(
                 id=step.id,
                 title=step.title,
                 group=step.group,
@@ -278,6 +282,9 @@ def _run_step(
                 optional=step.optional,
                 skip_reason=reason,
             )
+            if on_step:
+                on_step(skipped)
+            return skipped
 
     template = step.openapi_op.split(" ", 1)[-1]
     if path_params is not None or "{" in template:
@@ -321,7 +328,7 @@ def _run_step(
             check_error = f"after-hook: {exc}"
             status = "skipped" if step.optional else "failed"
 
-    return StepResult(
+    result = StepResult(
         id=step.id,
         title=step.title,
         group=step.group,
@@ -331,6 +338,9 @@ def _run_step(
         check_error=check_error,
         call=call,
     )
+    if on_step:
+        on_step(result)
+    return result
 
 
 def _ensure_prereqs(
@@ -341,6 +351,7 @@ def _ensure_prereqs(
     *,
     auto_prereq: bool,
     stack: list[str] | None = None,
+    on_step: HistoryStepHook | None = None,
 ) -> list[StepResult]:
     if not auto_prereq:
         return []
@@ -371,7 +382,13 @@ def _ensure_prereqs(
             continue
         results.extend(
             _ensure_prereqs(
-                http, pre, ctx, indexed, auto_prereq=True, stack=stack
+                http,
+                pre,
+                ctx,
+                indexed,
+                auto_prereq=True,
+                stack=stack,
+                on_step=on_step,
             )
         )
         if pre in set(ctx.get("_passed_ops") or []) and not (
@@ -380,7 +397,7 @@ def _ensure_prereqs(
             and ctx.get("session_phase") == "done"
         ):
             continue
-        r = _run_step(http, indexed[pre], ctx)
+        r = _run_step(http, indexed[pre], ctx, on_step=on_step)
         results.append(r)
         if r.status == "passed":
             done = set(ctx.get("_passed_ops") or [])
@@ -406,6 +423,7 @@ def run_case(
     path_params: dict[str, Any] | None = None,
     body_provided: bool = False,
     params_provided: bool = False,
+    on_step: HistoryStepHook | None = None,
 ) -> dict[str, Any]:
     ctx = ctx if ctx is not None else {"profile_id": profile_id}
     ctx.setdefault("profile_id", profile_id)
@@ -453,7 +471,7 @@ def run_case(
 
     manual = body_provided or params_provided or bool(path_params)
     prereq_results = _ensure_prereqs(
-        http, op_key, ctx, indexed, auto_prereq=auto_prereq
+        http, op_key, ctx, indexed, auto_prereq=auto_prereq, on_step=on_step
     )
     # if a required prereq failed, still attempt? better abort
     hard_fail = next((r for r in prereq_results if r.status == "failed"), None)
@@ -498,6 +516,7 @@ def run_case(
         path_params=path_params,
         use_body_override=body_provided,
         use_params_override=params_provided,
+        on_step=on_step,
     )
     if result.status == "passed":
         done = set(ctx.get("_passed_ops") or [])

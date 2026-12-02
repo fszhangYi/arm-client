@@ -178,6 +178,13 @@
             <button id="btnRecipeReset" class="btn ghost compact" type="button">重置</button>
           </div>
           <div id="recipeSteps" class="recipe-steps"></div>
+          <details class="history-panel" id="historyPanel" open>
+            <summary>操作历史</summary>
+            <div class="history-toolbar row">
+              <button id="btnHistoryRefresh" class="btn ghost compact" type="button">刷新</button>
+            </div>
+            <ul id="historyList" class="history-list muted">加载中…</ul>
+          </details>
         </div>
 
         <div id="apisMode" class="hidden">
@@ -385,6 +392,6 @@
   <script src="/static/js/tours.js?v=20261202commitA"></script>
   <script src="/static/js/ux.js?v=20261201teachTour1"></script>
   <script src="/static/js/recipes.js?v=20261202commitC"></script>
-  <script src="/static/js/app.js?v=20261202commitC"></script>
+  <script src="/static/js/app.js?v=20261202commitD"></script>
 </body>
 </html>

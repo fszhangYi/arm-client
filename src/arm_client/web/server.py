@@ -26,8 +26,10 @@ from arm_client.field_choices import (
     overlay_live_choices,
     resolve_request_schema,
 )
+from arm_client.history_store import get_history_store
 from arm_client.openapi_docs import all_operation_docs, schema_example
 from arm_client.paths import static_dir
+from arm_client.runner import StepResult
 
 
 class TargetBody(BaseModel):
@@ -55,6 +57,27 @@ class RunCaseBody(TargetBody):
     path_params: dict[str, Any] | None = None
     body_provided: bool = False
     params_provided: bool = False
+    history_kind: str | None = Field(
+        None, description="recipe | unit — start or continue history run"
+    )
+    history_run_id: str | None = Field(
+        None, description="Existing history run to append steps into"
+    )
+    recipe_id: str | None = Field(
+        None, description="Feature recipe id when history_kind=recipe"
+    )
+    history_finish: bool = Field(
+        False, description="Finish history run after this request"
+    )
+
+
+class HistoryReplayBody(BaseModel):
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=120.0, gt=1.0, le=600.0)
+
+
+class HistoryFinishBody(BaseModel):
+    ok: bool = True
 
 
 class PrepareBody(TargetBody):
@@ -315,6 +338,78 @@ _META_KEYS = frozenset({"ok", "error", "source", "persisted_to", "mesh_ready", "
 
 def _strip_meta(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in _META_KEYS}
+
+
+def _history_begin(
+    body: RunCaseBody,
+) -> tuple[str | None, list[int]]:
+    """Return (run_id, seq_counter) when history is active."""
+    kind = (body.history_kind or "").strip().lower() or None
+    if not kind and not body.history_run_id:
+        return None, [0]
+    store = get_history_store()
+    run_id = body.history_run_id
+    if not run_id:
+        if not kind:
+            return None, [0]
+        run_id = store.start_run(
+            kind=kind,
+            recipe_id=body.recipe_id,
+            meta={
+                "base_url": body.base_url,
+                "profile_id": body.profile_id,
+            },
+        )
+    return run_id, [0]
+
+
+def _history_step_hook(run_id: str | None, seq: list[int]):
+    if not run_id:
+        return None
+    store = get_history_store()
+
+    def hook(result: StepResult) -> None:
+        seq[0] += 1
+        store.append_from_step_result(run_id, seq[0], result)
+
+    return hook
+
+
+def _history_finish_run(run_id: str | None, ok: bool, finish: bool) -> None:
+    if run_id and finish:
+        get_history_store().finish_run(run_id, ok=ok)
+
+
+def _step_dict_to_history(store, run_id: str, seq: int, step: dict[str, Any]) -> None:
+    call = step.get("call") if isinstance(step.get("call"), dict) else None
+    sr = StepResult(
+        id=str(step.get("id") or ""),
+        title=str(step.get("title") or ""),
+        group=str(step.get("group") or ""),
+        openapi_op=str(step.get("openapi_op") or ""),
+        status=str(step.get("status") or "failed"),
+        optional=bool(step.get("optional")),
+        skip_reason=step.get("skip_reason"),
+        check_error=step.get("check_error"),
+        call=None,
+    )
+    if call:
+        from arm_client.http_client import CallResult
+
+        sr.call = CallResult(
+            method=str(call.get("method") or ""),
+            path=str(call.get("path") or ""),
+            status=int(call.get("status") or 0),
+            ok=bool(call.get("ok")),
+            elapsed_ms=float(call.get("elapsed_ms") or 0),
+            request_json=call.get("request_json"),
+            response_json=call.get("response_json"),
+            response_text=str(call.get("response_text") or ""),
+            content_type=str(call.get("content_type") or ""),
+            error=call.get("error"),
+            openapi_op=str(call.get("openapi_op") or step.get("openapi_op") or ""),
+        )
+    store.append_from_step_result(run_id, seq, sr)
 
 
 def _enrich_draft_live(
@@ -669,6 +764,7 @@ def create_app(
         global _last_case
         if not _run_lock.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="another run in progress")
+        history_run_id, seq = _history_begin(body)
         try:
             ctx = _get_ctx(
                 body.base_url, body.profile_id, reset=body.reset_context
@@ -686,10 +782,15 @@ def create_app(
                     path_params=body.path_params,
                     body_provided=body.body_provided,
                     params_provided=body.params_provided,
+                    on_step=_history_step_hook(history_run_id, seq),
                 )
             _last_case = out
+            if history_run_id:
+                out["history_run_id"] = history_run_id
+            _history_finish_run(history_run_id, bool(out.get("ok")), body.history_finish)
             return out
         except Exception as exc:
+            _history_finish_run(history_run_id, False, body.history_finish)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             _run_lock.release()
@@ -742,10 +843,27 @@ def create_app(
                 }
             )
             _last_report = payload
+            store = get_history_store()
+            unit_run_id = store.start_run(
+                kind="unit",
+                recipe_id=None,
+                meta={
+                    "base_url": body.base_url,
+                    "profile_id": body.profile_id,
+                    "include_compare": body.include_compare,
+                    "include_shutdown": body.include_shutdown,
+                },
+            )
+            for i, step in enumerate(payload.get("steps") or [], start=1):
+                if isinstance(step, dict):
+                    _step_dict_to_history(store, unit_run_id, i, step)
+            unit_ok = bool(payload.get("ok")) and not cancelled
+            store.finish_run(unit_run_id, ok=unit_ok)
             return {
-                "ok": bool(payload.get("ok")) and not cancelled,
+                "ok": unit_ok,
                 "cancelled": cancelled,
                 "report": payload,
+                "history_run_id": unit_run_id,
             }
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -756,6 +874,144 @@ def create_app(
                 "cancelled": _validate_cancel.is_set(),
             }
             _run_lock.release()
+
+    @app.get("/api/history/runs")
+    def history_list_runs(limit: int = 50) -> dict[str, Any]:
+        runs = get_history_store().list_runs(limit=limit)
+        return {"ok": True, "runs": runs}
+
+    @app.get("/api/history/runs/{run_id}")
+    def history_get_run(run_id: str) -> dict[str, Any]:
+        run = get_history_store().get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        return {"ok": True, "run": run}
+
+    @app.post("/api/history/runs/{run_id}/finish")
+    def history_finish_run(run_id: str, body: HistoryFinishBody) -> dict[str, Any]:
+        store = get_history_store()
+        if store.get_run(run_id) is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        store.finish_run(run_id, ok=body.ok)
+        return {"ok": True, "run_id": run_id, "finished_ok": body.ok}
+
+    @app.delete("/api/history/runs/{run_id}")
+    def history_delete_run(run_id: str) -> dict[str, Any]:
+        deleted = get_history_store().delete_run(run_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="run not found")
+        return {"ok": True, "deleted": run_id}
+
+    @app.post("/api/history/runs/{run_id}/replay")
+    def history_replay(run_id: str, body: HistoryReplayBody) -> dict[str, Any]:
+        store = get_history_store()
+        source = store.get_run(run_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        new_run_id = store.start_run(
+            kind="replay",
+            recipe_id=source.get("recipe_id"),
+            meta={
+                "replayed_from": run_id,
+                "base_url": body.base_url,
+            },
+        )
+        results: list[dict[str, Any]] = []
+        seq = 0
+        all_ok = True
+        http_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+        try:
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                for step in source.get("steps") or []:
+                    seq += 1
+                    method = (step.get("method") or "").upper()
+                    op = str(step.get("op") or "")
+                    path = step.get("path") or ""
+                    if (
+                        method == "LOCAL"
+                        or op.startswith("local:")
+                        or method not in http_methods
+                        or not path
+                    ):
+                        store.append_step(
+                            new_run_id,
+                            seq,
+                            op=op,
+                            method=method or "LOCAL",
+                            path=path,
+                            response_ok=False,
+                            error="local-only: skipped on replay",
+                        )
+                        results.append(
+                            {
+                                "seq": seq,
+                                "op": op,
+                                "skipped": True,
+                                "reason": "local-only",
+                            }
+                        )
+                        continue
+                    req = step.get("request_json")
+                    if isinstance(req, dict) and req.get("__truncated__"):
+                        store.append_step(
+                            new_run_id,
+                            seq,
+                            op=op,
+                            method=method,
+                            path=path,
+                            response_ok=False,
+                            error="truncated request — cannot replay",
+                        )
+                        results.append(
+                            {
+                                "seq": seq,
+                                "op": op,
+                                "skipped": True,
+                                "reason": "truncated",
+                            }
+                        )
+                        all_ok = False
+                        continue
+                    call = http.call(
+                        method,
+                        path,
+                        json_body=req if isinstance(req, (dict, list)) else req,
+                        openapi_op=op,
+                    )
+                    store.append_step(
+                        new_run_id,
+                        seq,
+                        op=op,
+                        method=method,
+                        path=path,
+                        request_json=req,
+                        response_status=call.status,
+                        response_ok=call.ok,
+                        elapsed_ms=call.elapsed_ms,
+                        error=call.error,
+                    )
+                    if not call.ok:
+                        all_ok = False
+                    results.append(
+                        {
+                            "seq": seq,
+                            "op": op,
+                            "ok": call.ok,
+                            "status": call.status,
+                            "elapsed_ms": call.elapsed_ms,
+                            "error": call.error,
+                        }
+                    )
+        except Exception as exc:
+            store.finish_run(new_run_id, ok=False)
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        store.finish_run(new_run_id, ok=all_ok)
+        return {
+            "ok": all_ok,
+            "source_run_id": run_id,
+            "run_id": new_run_id,
+            "results": results,
+        }
 
     @app.post("/api/validate/cancel")
     def validate_cancel() -> dict[str, Any]:

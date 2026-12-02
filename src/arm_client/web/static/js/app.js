@@ -14,6 +14,7 @@
   let busy = false;
   /** @type {string|null} */
   let recipeId = null;
+  let recipeHistoryRunId = null;
   /** Shared state across recipe steps (export commands, q, etc.). */
   let recipeCtx = {};
   /** @type {Record<string, {status:string, detail?:string}>} */
@@ -2178,6 +2179,8 @@
         path_params: Object.keys(path_params).length ? path_params : null,
         body_provided,
         params_provided,
+        history_kind: "unit",
+        history_finish: true,
       };
       const r = await fetch("/api/cases/run", {
         method: "POST",
@@ -2212,6 +2215,7 @@
         Ux.markAccept("report", true);
       }
       toast(data.ok ? "单测通过" : data.error || "单测失败", data.ok ? "ok" : "err");
+      refreshHistoryList();
     } catch (err) {
       resultsByOp[selectedOp] = { status: "failed", check_error: String(err) };
       renderCases();
@@ -3795,7 +3799,8 @@
     }
   }
 
-  async function runRecipeOpenapiStep(step) {
+  async function runRecipeOpenapiStep(step, stepOpts) {
+    stepOpts = stepOpts || {};
     const body = effectiveStepBody(step);
     setStepParamObj(step.id, body);
     // G4: later steps inherit scene/repeats from the bench step.
@@ -3821,6 +3826,10 @@
       params: null,
       path_params,
       params_provided: false,
+      history_kind: "recipe",
+      history_run_id: recipeHistoryRunId,
+      recipe_id: recipeId,
+      history_finish: !!stepOpts.singleStep,
     };
     const r = await fetch("/api/cases/run", {
       method: "POST",
@@ -3833,6 +3842,10 @@
         typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
       );
     }
+    if (data.history_run_id) {
+      recipeHistoryRunId = stepOpts.singleStep ? null : data.history_run_id;
+    }
+    if (stepOpts.singleStep) refreshHistoryList();
     if (data.result && step.op) {
       resultsByOp[step.op] = data.result;
       renderCases();
@@ -4068,7 +4081,10 @@
     try {
       let data;
       if (step.kind === "local") data = await runRecipeLocalStep(step);
-      else data = await runRecipeOpenapiStep(step);
+      else
+        data = await runRecipeOpenapiStep(step, {
+          singleStep: !opts.fromAll,
+        });
       // Re-plan/export must not leave ④ pull stuck on the first export stream.
       if (step.id === "plan" || step.op === "POST /api/plan/run") {
         recipeCtx.commands = null;
@@ -4197,6 +4213,123 @@
     }
   }
 
+  function historyKindLabel(kind) {
+    if (kind === "recipe") return "组合";
+    if (kind === "unit") return "单测";
+    if (kind === "replay") return "重现";
+    return kind || "?";
+  }
+
+  function formatHistoryTime(iso) {
+    if (!iso) return "—";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso.slice(0, 19);
+      return d.toLocaleString();
+    } catch (_) {
+      return String(iso).slice(0, 19);
+    }
+  }
+
+  function renderHistoryList(runs) {
+    const el = $("historyList");
+    if (!el) return;
+    if (!runs || !runs.length) {
+      el.innerHTML = '<li class="muted">尚无记录</li>';
+      return;
+    }
+    el.innerHTML = runs
+      .map((run) => {
+        const okPill =
+          run.ok === true
+            ? '<span class="pill ok">通过</span>'
+            : run.ok === false
+              ? '<span class="pill fail">失败</span>'
+              : '<span class="pill warn">进行中</span>';
+        const rid = escapeHtml(run.recipe_id || "—");
+        const steps = `${run.steps_ok ?? 0}/${run.step_count ?? 0}`;
+        return `<li class="history-item" data-run-id="${escapeHtml(run.run_id)}">
+          <span class="history-meta">${escapeHtml(formatHistoryTime(run.started_at))}
+            · <strong>${escapeHtml(historyKindLabel(run.kind))}</strong>
+            ${run.recipe_id ? " · " + rid : ""}
+            · 步 ${escapeHtml(steps)}</span>
+          ${okPill}
+          <button type="button" class="btn ghost compact btn-history-replay" data-run-id="${escapeHtml(run.run_id)}">重现</button>
+        </li>`;
+      })
+      .join("");
+    el.querySelectorAll(".btn-history-replay").forEach((btn) => {
+      btn.addEventListener("click", () => replayHistoryRun(btn.dataset.runId));
+    });
+  }
+
+  async function refreshHistoryList() {
+    const el = $("historyList");
+    if (!el) return;
+    try {
+      const r = await fetch("/api/history/runs?limit=50");
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || r.statusText);
+      renderHistoryList(data.runs || []);
+    } catch (err) {
+      el.innerHTML = `<li class="muted">加载失败：${escapeHtml(String(err.message || err))}</li>`;
+    }
+  }
+
+  async function replayHistoryRun(runId) {
+    if (!runId || busy) return;
+    setBusy(true);
+    setHealth("warn", "重现历史…");
+    try {
+      const r = await fetch(
+        "/api/history/runs/" + encodeURIComponent(runId) + "/replay",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(target()),
+        }
+      );
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+        );
+      }
+      toast(
+        data.ok
+          ? "重现完成 · 新 run " + String(data.run_id || "").slice(0, 8)
+          : "重现结束（部分失败）",
+        data.ok ? "ok" : "warn"
+      );
+      $("rawPane").textContent = JSON.stringify(data, null, 2);
+      setTab("raw");
+      refreshHistoryList();
+    } catch (err) {
+      toast(String(err.message || err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function finishRecipeHistoryRun(ok) {
+    if (!recipeHistoryRunId) return;
+    const runId = recipeHistoryRunId;
+    recipeHistoryRunId = null;
+    try {
+      await fetch(
+        "/api/history/runs/" + encodeURIComponent(runId) + "/finish",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ok: !!ok }),
+        }
+      );
+    } catch (_) {
+      /* best-effort */
+    }
+    refreshHistoryList();
+  }
+
   async function runRecipeAll() {
     if (busy || recipeRunning) return;
     const recipe = currentRecipe();
@@ -4204,6 +4337,7 @@
     if (!(await preflightRecipeRun(recipe))) return;
     recipeRunning = true;
     setBusy(true);
+    recipeHistoryRunId = null;
     recipeCtx = {};
     recipeStepStatus = {};
     recipeResults = {};
@@ -4248,10 +4382,14 @@
           if (recipe.id === "ec616_r8_api") Ux.markAccept("r8", true);
         }
       }
+      await finishRecipeHistoryRun(ok);
     } finally {
       recipeRunning = false;
       if (Ux && Ux.setTaskProgress) Ux.setTaskProgress(false);
       setBusy(false);
+      if (recipeHistoryRunId) {
+        finishRecipeHistoryRun(false);
+      }
     }
   }
 
@@ -4809,6 +4947,9 @@
     $("btnRecipeRunAll").addEventListener("click", runRecipeAll);
   $("btnRecipeReset") &&
     $("btnRecipeReset").addEventListener("click", resetRecipeSteps);
+  $("btnHistoryRefresh") &&
+    $("btnHistoryRefresh").addEventListener("click", refreshHistoryList);
+  refreshHistoryList();
   $("btnFillDefault").addEventListener("click", async () => {
     if (!selectedOp) return;
     await selectCase(selectedOp);
