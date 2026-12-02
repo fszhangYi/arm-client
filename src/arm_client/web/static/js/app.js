@@ -1683,6 +1683,9 @@
       })
       .join("");
     if (!recipeId && items[0]) recipeId = items[0].id;
+    if (recipeId && !items.some((r) => r.id === recipeId)) {
+      recipeId = items[0] ? items[0].id : null;
+    }
     if (recipeId) sel.value = recipeId;
     renderRecipePanel();
     syncRecipeLiveWarn();
@@ -1740,7 +1743,30 @@
     if (!recipeParamsStore[rid]) recipeParamsStore[rid] = {};
     if (!recipeParamMode[rid]) recipeParamMode[rid] = {};
     if (!recipeParamOpen[rid]) recipeParamOpen[rid] = {};
+    // Drop stale form cache when recipe author bumps paramsVersion.
+    const recipe = currentRecipe();
+    const ver = recipe && recipe.paramsVersion;
+    if (ver && recipeParamsStore[rid].__paramsVersion !== ver) {
+      recipeParamsStore[rid] = { __paramsVersion: ver };
+    }
     return rid;
+  }
+
+  function radToDeg6(q) {
+    if (!Array.isArray(q)) return [];
+    return q.slice(0, 6).map(function (x) {
+      const d = (Number(x) * 180) / Math.PI;
+      return Math.round(d * 1000) / 1000;
+    });
+  }
+
+  function degToRad6(q) {
+    if (!Array.isArray(q) || q.length < 6) {
+      throw new Error("需要 6 个关节角（度）");
+    }
+    return q.slice(0, 6).map(function (x) {
+      return (Number(x) * Math.PI) / 180;
+    });
   }
 
   function nextActionableStepId(recipe) {
@@ -1998,11 +2024,19 @@
               setStepParamObj(step.id, params);
               const taField = lab.querySelector("textarea.recipe-field-input");
               if (taField) {
-                taField.value = JSON.stringify(q, null, 2);
+                taField.value = JSON.stringify(
+                  f.type === "joints_deg" ? radToDeg6(q) : q,
+                  null,
+                  2
+                );
                 taField.classList.remove("is-bad");
               }
               syncRawFromObj();
-              toast((f.label || f.key) + " 已同步当前 joints", "ok");
+              toast(
+                (f.label || f.key) +
+                  (f.type === "joints_deg" ? " 已同步（显示为度）" : " 已同步当前 joints"),
+                "ok"
+              );
             } catch (err) {
               toast(String(err.message || err), "err");
             } finally {
@@ -2046,6 +2080,39 @@
             setStepParamObj(step.id, params);
             syncRawFromObj();
           });
+        } else if (f.type === "joints_deg") {
+          // Edit degrees in the form; persist radians in the request body.
+          input = document.createElement("textarea");
+          input.rows = 2;
+          input.spellcheck = false;
+          input.placeholder = "[J1°, J2°, J3°, J4°, J5°, J6°]";
+          input.value =
+            cur === undefined || cur === null
+              ? ""
+              : JSON.stringify(radToDeg6(cur));
+          input.addEventListener("change", () => {
+            const raw = input.value.trim();
+            if (!raw) {
+              Recipes.setByPath(params, f.key, null);
+            } else {
+              try {
+                const deg = JSON.parse(raw);
+                const rad = degToRad6(deg);
+                Recipes.setByPath(params, f.key, rad);
+                input.value = JSON.stringify(radToDeg6(rad));
+                input.classList.remove("is-bad");
+              } catch (e) {
+                input.classList.add("is-bad");
+                toast(
+                  (f.label || f.key) + " 无效：" + (e.message || "需要 6 个角度"),
+                  "err"
+                );
+                return;
+              }
+            }
+            setStepParamObj(step.id, params);
+            syncRawFromObj();
+          });
         } else if (f.type === "json") {
           input = document.createElement("textarea");
           input.rows = 3;
@@ -2072,7 +2139,10 @@
         } else if (f.type === "number") {
           input = document.createElement("input");
           input.type = "number";
-          input.step = "any";
+          input.step = f.step != null ? String(f.step) : "any";
+          if (f.min != null) input.min = String(f.min);
+          if (f.max != null) input.max = String(f.max);
+          if (f.placeholder) input.placeholder = String(f.placeholder);
           input.value = cur == null || cur === "" ? "" : String(cur);
           input.addEventListener("change", () => {
             const v = input.value.trim();
@@ -2085,6 +2155,7 @@
           input = document.createElement("input");
           input.type = "text";
           input.value = cur == null ? "" : String(cur);
+          if (f.placeholder) input.placeholder = String(f.placeholder);
           input.addEventListener("change", () => {
             Recipes.setByPath(params, f.key, input.value);
             setStepParamObj(step.id, params);
@@ -2093,6 +2164,49 @@
         }
         input.classList.add("recipe-field-input");
         lab.appendChild(input);
+        if (Array.isArray(f.presets) && f.presets.length) {
+          const presetRow = document.createElement("div");
+          presetRow.className = "recipe-field-presets";
+          f.presets.forEach(function (p) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "btn ghost compact";
+            b.textContent = p.label || "预设";
+            b.addEventListener("click", function (ev) {
+              ev.preventDefault();
+              let val = typeof p.value === "function" ? p.value(params) : p.value;
+              if (f.type === "joints_deg" && Array.isArray(val)) {
+                // presets may be given in deg
+                if (p.unit === "deg") {
+                  try {
+                    val = degToRad6(val);
+                  } catch (err) {
+                    toast(String(err.message || err), "err");
+                    return;
+                  }
+                }
+              }
+              Recipes.setByPath(params, f.key, val);
+              setStepParamObj(step.id, params);
+              if (f.type === "joints_deg") {
+                input.value = JSON.stringify(radToDeg6(val));
+              } else if (f.type === "json") {
+                input.value = JSON.stringify(val, null, 2);
+              } else if (f.type === "number") {
+                input.value = val == null ? "" : String(val);
+              } else if (f.type === "boolean") {
+                input.checked = !!val;
+              } else if (f.type === "select" || !f.type || f.type === "string") {
+                input.value = val == null ? "" : String(val);
+              }
+              input.classList.remove("is-bad");
+              syncRawFromObj();
+              toast((f.label || f.key) + " ← " + (p.label || "预设"), "ok");
+            });
+            presetRow.appendChild(b);
+          });
+          lab.appendChild(presetRow);
+        }
         if (f.hint) {
           const h = document.createElement("span");
           h.className = "muted recipe-field-hint";
@@ -2101,6 +2215,30 @@
         }
         formHost.appendChild(lab);
       });
+      if (Array.isArray(step.paramActions) && step.paramActions.length) {
+        const actRow = document.createElement("div");
+        actRow.className = "recipe-field-presets recipe-step-actions";
+        step.paramActions.forEach(function (act) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn ghost compact";
+          b.textContent = act.label || act.id || "操作";
+          b.addEventListener("click", function (ev) {
+            ev.preventDefault();
+            try {
+              if (typeof act.apply === "function") act.apply(params, recipeCtx);
+              setStepParamObj(step.id, params);
+              rebuildForm();
+              syncRawFromObj();
+              toast(act.label || "已应用", "ok");
+            } catch (err) {
+              toast(String(err.message || err), "err");
+            }
+          });
+          actRow.appendChild(b);
+        });
+        formHost.appendChild(actRow);
+      }
     }
 
     wrap.querySelectorAll("[data-rpm]").forEach((btn) => {
@@ -2374,31 +2512,46 @@
         "步骤失败";
       throw new Error(err);
     }
-    // G+ analyze: HTTP/case may pass while module report says ok:false
-    // (e.g. missing measured). Surface as step failure.
+    // Body-level ok (G+ / executability): HTTP may be 200 while payload.ok=false.
     const rj =
       (Recipes && Recipes.responseJson(data)) ||
       (data.result && data.result.call && data.result.call.response_json) ||
       null;
-    if (
-      rj &&
-      typeof rj === "object" &&
-      rj.ok === false &&
-      (rj.error || rj.module_id)
-    ) {
-      const tr = (rj.report && rj.report.tracking) || {};
-      const bits = [
-        String(rj.error || "G+ 分析未通过"),
-        tr.peak_e_q_max_deg != null ? "peak_e=" + tr.peak_e_q_max_deg + "°" : null,
-        tr.thresholds && tr.thresholds.e_max_deg != null
-          ? "e_max=" + tr.thresholds.e_max_deg + "°"
-          : null,
-        tr.fault ? "fault=" + tr.fault : null,
-        tr.stop_reason ? "stop=" + tr.stop_reason : null,
-      ].filter(Boolean);
-      const err = new Error(bits.join(" · "));
-      err.gplusReport = rj;
-      throw err;
+    if (rj && typeof rj === "object") {
+      const bodyOk =
+        rj.ok !== false &&
+        rj.trajectory_executable_ok !== false &&
+        !(typeof rj.n_faults === "number" && rj.n_faults > 0);
+      if (step.expectBodyOk === false) {
+        // R3 tight-limit step: must fail executability to pass the recipe step.
+        if (bodyOk) {
+          throw new Error(
+            "期望本步可执行性失败（门闩自检），但返回 ok=true；请确认 v_lim 已收紧"
+          );
+        }
+      } else if (step.expectBodyOk === true && !bodyOk) {
+        const faults = Array.isArray(rj.faults) ? rj.faults.filter(Boolean) : [];
+        throw new Error(
+          String(
+            rj.error ||
+              (faults.length ? faults.slice(0, 3).join(" | ") : "可执行性未通过")
+          )
+        );
+      } else if (rj.ok === false && (rj.error || rj.module_id)) {
+        const tr = (rj.report && rj.report.tracking) || {};
+        const bits = [
+          String(rj.error || "接口业务未通过"),
+          tr.peak_e_q_max_deg != null ? "peak_e=" + tr.peak_e_q_max_deg + "°" : null,
+          tr.thresholds && tr.thresholds.e_max_deg != null
+            ? "e_max=" + tr.thresholds.e_max_deg + "°"
+            : null,
+          tr.fault ? "fault=" + tr.fault : null,
+          tr.stop_reason ? "stop=" + tr.stop_reason : null,
+        ].filter(Boolean);
+        const err = new Error(bits.join(" · "));
+        err.gplusReport = rj;
+        throw err;
+      }
     }
     if (step.after) step.after(recipeCtx, data);
     return data;
@@ -2766,6 +2919,46 @@
       .join("  ");
   }
 
+  function isVizCollapsed() {
+    const stage = $("vizStage");
+    return !!(stage && stage.classList.contains("is-collapsed"));
+  }
+
+  function setVizCollapsed(collapsed) {
+    const stage = $("vizStage");
+    const btn = $("btnVizFold");
+    if (!stage) return;
+    stage.classList.toggle("is-collapsed", !!collapsed);
+    try {
+      localStorage.setItem("armClient.vizCollapsed", collapsed ? "1" : "0");
+    } catch (_) {}
+    if (btn) {
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      btn.textContent = collapsed ? "展开画布" : "折叠画布";
+      btn.title = collapsed
+        ? "展开三维画布"
+        : "折叠三维画布，把空间留给下方结果";
+    }
+    if (!collapsed && ArmViz && ArmViz.resize) {
+      requestAnimationFrame(function () {
+        ArmViz.resize();
+      });
+    }
+  }
+
+  function initVizFold() {
+    const btn = $("btnVizFold");
+    if (!btn) return;
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem("armClient.vizCollapsed") === "1";
+    } catch (_) {}
+    setVizCollapsed(collapsed);
+    btn.addEventListener("click", function () {
+      setVizCollapsed(!isVizCollapsed());
+    });
+  }
+
   function initCanvas() {
     if (!ArmViz || !$("vizHost")) return;
     try {
@@ -2774,6 +2967,7 @@
       if (ArmViz.setPaused) ArmViz.setPaused(true);
       if (ArmViz.setVizEmpty) ArmViz.setVizEmpty(true);
       window.addEventListener("resize", function () {
+        if (isVizCollapsed()) return;
         if (ArmViz.resize) ArmViz.resize();
       });
     } catch (err) {
@@ -2979,9 +3173,10 @@
   }
 
   function isJointSyncField(f) {
-    if (!f || f.type !== "json") return false;
+    if (!f) return false;
     if (f.syncJoints === false) return false;
-    if (f.syncJoints) return true;
+    if (f.type !== "json" && f.type !== "joints_deg") return false;
+    if (f.syncJoints || f.type === "joints_deg") return true;
     const key = String(f.key || "").toLowerCase();
     if (
       key === "start" ||
@@ -3263,6 +3458,7 @@
     });
 
   initRecipeSelect();
+  initVizFold();
   initCanvas();
   refreshRobotStatus();
   setMidTab("recipes");

@@ -13,6 +13,17 @@
   // Dual-wall R5/R9 compare demo (keep in sync with arm config/examples/ec616).
   var EC616_R5_DEMO_START = [2.28624, -2.12658, 1.66393, -1.65629, 1.30951, -0.11071];
   var EC616_R5_DEMO_GOAL = [4.06453, -1.68556, 1.8265, -1.86809, 1.15855, -0.00759];
+  // R3 lab sample from a successful live plan/execute (J1 ≈ +0.3 rad).
+  var EC616_R3_START = [
+    2.697832, -2.087444, 1.89672, -1.450405, 1.519938, 0.039729,
+  ];
+  var EC616_R3_GOAL = [
+    2.997832, -2.087444, 1.89672, -1.450405, 1.519938, 0.039729,
+  ];
+  // Scalar limits (API accepts float | list); easier than editing rad×6 JSON.
+  var EC616_R3_V = 0.4;
+  var EC616_R3_A = 0.5;
+  var EC616_R3_J = 5;
 
   function clone(v) {
     return JSON.parse(JSON.stringify(v));
@@ -221,8 +232,9 @@
     {
       id: "ec616_r3_exec",
       title: "EC616 可执行性单测 (R3)",
+      paramsVersion: "2026-12-02-r3deg",
       summary:
-        "规划 → L1/L2 可执行性 → 收紧限幅 → export 门闩。每步参数可编辑。",
+        "真机导出前静态体检。起终点按「度」编辑；限幅用单个数字。流程：规划短段 → L1 → L2 TT → 故意收紧自检 → 可执行才 export。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -230,28 +242,39 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "载入 elite_ec616；随后②会带上预置短段起终点",
           defaults: { id: "elite_ec616" },
           fields: [
-            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] },
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "R3 请保持 elite_ec616",
+            },
           ],
           after: function (ctx, data) {
             var p = window.ArmClientRecipes.responseJson(data);
             var profile = (p && p.profile) || p || {};
+            ctx.start_q = clone(EC616_R3_START);
+            ctx.goal_q = clone(EC616_R3_GOAL);
             if (Array.isArray(profile.start_q) && profile.start_q.length)
-              ctx.start_q = profile.start_q;
+              ctx.profile_start_q = profile.start_q;
             if (Array.isArray(profile.goal_q) && profile.goal_q.length)
-              ctx.goal_q = profile.goal_q;
+              ctx.profile_goal_q = profile.goal_q;
           },
         },
         {
           id: "plan",
-          title: "② 规划路径",
+          title: "② 规划短路径",
           op: "POST /api/plan/run",
           kind: "openapi",
+          hint: "表单里起终点是「度」；提交时自动换成 rad。默认短段约 J1 +17°",
           defaults: function (ctx) {
             return {
-              start: ctx.start_q || clone(EC616_START),
-              goal: ctx.goal_q || clone(EC616_GOAL),
+              start: ctx.start_q || clone(EC616_R3_START),
+              goal: ctx.goal_q || clone(EC616_R3_GOAL),
+              store: true,
               params: {
                 algorithm: "bi_rrt",
                 seed: 7,
@@ -261,32 +284,169 @@
               },
             };
           },
+          paramActions: [
+            {
+              id: "preset_segment",
+              label: "恢复预置短段",
+              apply: function (params) {
+                params.start = clone(EC616_R3_START);
+                params.goal = clone(EC616_R3_GOAL);
+                params.store = true;
+              },
+            },
+            {
+              id: "goal_plus_j1",
+              label: "终点 = 起点 + J1 17°",
+              apply: function (params) {
+                var s = Array.isArray(params.start)
+                  ? params.start.slice()
+                  : clone(EC616_R3_START);
+                params.start = s;
+                params.goal = s.map(function (x, i) {
+                  return i === 0 ? x + 0.3 : x;
+                });
+              },
+            },
+          ],
           fields: [
-            { key: "start", label: "start", type: "json", syncJoints: true },
-            { key: "goal", label: "goal", type: "json", syncJoints: true },
-            { key: "params.algorithm", label: "algorithm", type: "string" },
-            { key: "params.seed", label: "seed", type: "number" },
-            { key: "params.max_iterations", label: "max_iterations", type: "number" },
-            { key: "params.timeout_s", label: "timeout_s", type: "number" },
+            {
+              key: "start",
+              label: "起点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              hint: "格式 [J1,J2,…J6] 单位度；「同步」读真机",
+              presets: [
+                { label: "预置起点", value: clone(EC616_R3_START) },
+              ],
+            },
+            {
+              key: "goal",
+              label: "终点 (°×6)",
+              type: "joints_deg",
+              syncJoints: true,
+              hint: "格式同上；可用上方「终点 = 起点 + J1 17°」",
+              presets: [
+                { label: "预置终点", value: clone(EC616_R3_GOAL) },
+              ],
+            },
+            {
+              key: "params.algorithm",
+              label: "规划算法",
+              type: "select",
+              options: ["bi_rrt", "rrt", "rrt_star", "apf_rrt"],
+              hint: "短段无障时 bi_rrt 通常直连",
+            },
+            {
+              key: "params.seed",
+              label: "随机种子",
+              type: "number",
+              step: 1,
+              hint: "复现实验用",
+            },
+            {
+              key: "params.timeout_s",
+              label: "规划超时 (s)",
+              type: "number",
+              step: 1,
+              min: 1,
+            },
             {
               key: "params.extra.path_optimize",
-              label: "R5 path_optimize",
+              label: "路径几何优化 (R5)",
               type: "boolean",
+              hint: "建议开",
+            },
+            {
+              key: "store",
+              label: "写入 last 轨迹",
+              type: "boolean",
+              hint: "必须开，后续步骤依赖",
             },
           ],
         },
         {
           id: "l1",
-          title: "③ L1 可执行性",
+          title: "③ L1 运动学限幅",
           op: "POST /api/plan/last/trajectory/executability",
           kind: "openapi",
-          defaults: { tol_frac: 0.02 },
+          expectBodyOk: true,
+          hint: "填一个数字即可（应用到全部关节）。要 per-joint 请改 Raw JSON 为数组",
+          defaults: {
+            v_lim: EC616_R3_V,
+            a_lim: EC616_R3_A,
+            j_lim: EC616_R3_J,
+            tol_frac: 0.02,
+            strict_jerk: false,
+          },
+          paramActions: [
+            {
+              id: "soft_limits",
+              label: "实验室软限幅 0.4/0.5/5",
+              apply: function (params) {
+                params.v_lim = EC616_R3_V;
+                params.a_lim = EC616_R3_A;
+                params.j_lim = EC616_R3_J;
+                params.tol_frac = 0.02;
+                params.strict_jerk = false;
+              },
+            },
+          ],
           fields: [
-            { key: "v_lim", label: "v_lim（可选）", type: "json" },
-            { key: "a_lim", label: "a_lim（可选）", type: "json" },
-            { key: "j_lim", label: "j_lim（可选）", type: "number" },
-            { key: "tol_frac", label: "tol_frac", type: "number" },
-            { key: "strict_jerk", label: "strict_jerk", type: "boolean" },
+            {
+              key: "v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.05,
+              min: 0.01,
+              placeholder: "0.4",
+              hint: "≈23°/s；真机短段推荐 0.3–0.5",
+              presets: [
+                { label: "0.3", value: 0.3 },
+                { label: "0.4", value: 0.4 },
+                { label: "1.0", value: 1.0 },
+              ],
+            },
+            {
+              key: "a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.05,
+              min: 0.01,
+              placeholder: "0.5",
+              hint: "过大易有撞击感；推荐 0.4–0.6",
+              presets: [
+                { label: "0.4", value: 0.4 },
+                { label: "0.5", value: 0.5 },
+                { label: "2.0", value: 2.0 },
+              ],
+            },
+            {
+              key: "j_lim",
+              label: "加加速度 j (rad/s³)",
+              type: "number",
+              step: 0.5,
+              min: 0,
+              placeholder: "5",
+              presets: [
+                { label: "5", value: 5 },
+                { label: "15", value: 15 },
+              ],
+            },
+            {
+              key: "tol_frac",
+              label: "相对容差",
+              type: "number",
+              step: 0.01,
+              min: 0,
+              max: 0.5,
+              hint: "峰值可到 limit×(1+tol)",
+            },
+            {
+              key: "strict_jerk",
+              label: "jerk 超限算失败",
+              type: "boolean",
+              hint: "关=仅警告",
+            },
           ],
           after: function (ctx, data) {
             ctx.l1 = window.ArmClientRecipes.responseJson(data) || data;
@@ -294,16 +454,101 @@
         },
         {
           id: "l2",
-          title: "④ L1+L2（ec616_tt）",
+          title: "④ L2 EC616 TT 方言",
           op: "POST /api/execution/executability",
           kind: "openapi",
-          defaults: { adapter_id: "ec616_tt", include_tt: true },
+          expectBodyOk: true,
+          hint: "重点改 TT 三参数；运动限幅默认与③相同",
+          defaults: {
+            adapter_id: "ec616_tt",
+            include_tt: true,
+            v_lim: EC616_R3_V,
+            a_lim: EC616_R3_A,
+            j_lim: EC616_R3_J,
+            tol_frac: 0.02,
+            strict_jerk: false,
+            tt_t: 0.008,
+            max_delta_deg: 2.0,
+            stream_max_rad_s: 0.5,
+          },
+          paramActions: [
+            {
+              id: "tt_live",
+              label: "真机 TT 常用 8ms / 2° / 0.5",
+              apply: function (params) {
+                params.adapter_id = "ec616_tt";
+                params.include_tt = true;
+                params.tt_t = 0.008;
+                params.max_delta_deg = 2.0;
+                params.stream_max_rad_s = 0.5;
+                params.v_lim = EC616_R3_V;
+                params.a_lim = EC616_R3_A;
+                params.j_lim = EC616_R3_J;
+              },
+            },
+          ],
           fields: [
-            { key: "adapter_id", label: "adapter_id", type: "string" },
-            { key: "include_tt", label: "include_tt", type: "boolean" },
-            { key: "tt_t", label: "tt_t", type: "number" },
-            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
-            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
+            {
+              key: "adapter_id",
+              label: "执行适配器",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            {
+              key: "include_tt",
+              label: "启用 TT 重采样检查",
+              type: "boolean",
+              hint: "R3 请保持开",
+            },
+            {
+              key: "tt_t",
+              label: "TT 周期 (s)",
+              type: "number",
+              step: 0.001,
+              min: 0.004,
+              hint: "Elite 标准 0.008 = 8ms",
+              presets: [
+                { label: "8ms", value: 0.008 },
+                { label: "16ms", value: 0.016 },
+              ],
+            },
+            {
+              key: "max_delta_deg",
+              label: "单步最大 |Δq| (°)",
+              type: "number",
+              step: 0.1,
+              min: 0.05,
+              presets: [
+                { label: "1°", value: 1 },
+                { label: "2°", value: 2 },
+                { label: "3°", value: 3 },
+              ],
+            },
+            {
+              key: "stream_max_rad_s",
+              label: "流速率上限 (rad/s)",
+              type: "number",
+              step: 0.05,
+              min: 0.05,
+              presets: [
+                { label: "0.4", value: 0.4 },
+                { label: "0.5", value: 0.5 },
+                { label: "1.0", value: 1.0 },
+              ],
+            },
+            {
+              key: "v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.05,
+              hint: "一般与③相同",
+            },
+            {
+              key: "a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.05,
+            },
           ],
           after: function (ctx, data) {
             ctx.l2 = window.ArmClientRecipes.responseJson(data) || data;
@@ -311,14 +556,39 @@
         },
         {
           id: "tight",
-          title: "⑤ 收紧 v_lim（期望失败）",
+          title: "⑤ 故意收紧限幅（应失败）",
           op: "POST /api/plan/last/trajectory/executability",
           kind: "openapi",
-          defaults: { v_lim: 1e-6, tol_frac: 0 },
+          expectBodyOk: false,
+          hint: "把 v/a 收到几乎为 0，确认门闩会报失败；本步「失败」才算通过",
+          defaults: {
+            v_lim: 0.000001,
+            a_lim: 0.000001,
+            tol_frac: 0,
+            strict_jerk: false,
+          },
           fields: [
-            { key: "v_lim", label: "v_lim", type: "number" },
-            { key: "a_lim", label: "a_lim", type: "number" },
-            { key: "tol_frac", label: "tol_frac", type: "number" },
+            {
+              key: "v_lim",
+              label: "速度上限 v (rad/s)",
+              type: "number",
+              step: 0.000001,
+              hint: "保持极小以触发 VEL_LIMIT",
+            },
+            {
+              key: "a_lim",
+              label: "加速度上限 a (rad/s²)",
+              type: "number",
+              step: 0.000001,
+              hint: "一并收紧，避免只踩速度",
+            },
+            {
+              key: "tol_frac",
+              label: "相对容差",
+              type: "number",
+              step: 0.01,
+              hint: "自检时建议 0",
+            },
           ],
           after: function (ctx, data) {
             ctx.tight = window.ArmClientRecipes.responseJson(data) || data;
@@ -326,20 +596,58 @@
         },
         {
           id: "export_gate",
-          title: "⑥ export 门闩",
+          title: "⑥ 可执行才导出",
           op: "POST /api/execution/export",
           kind: "openapi",
+          expectBodyOk: true,
+          hint: "require_executable=true：用正常 TT 限幅再检一次；通过才吐出 commands",
           defaults: {
             adapter_id: "ec616_tt",
             max_commands: 20000,
             require_executable: true,
+            tt_t: 0.008,
+            max_delta_deg: 2.0,
+            stream_max_rad_s: 0.5,
           },
           fields: [
-            { key: "adapter_id", label: "adapter_id", type: "string" },
-            { key: "max_commands", label: "max_commands", type: "number" },
-            { key: "require_executable", label: "require_executable", type: "boolean" },
-            { key: "stream_max_rad_s", label: "stream_max_rad_s", type: "number" },
-            { key: "max_delta_deg", label: "max_delta_deg", type: "number" },
+            {
+              key: "adapter_id",
+              label: "执行适配器",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            {
+              key: "require_executable",
+              label: "要求可执行才导出",
+              type: "boolean",
+              hint: "R3 门闩核心；请保持开",
+            },
+            {
+              key: "tt_t",
+              label: "TT 周期 (s)",
+              type: "number",
+              step: 0.001,
+              hint: "与④一致",
+            },
+            {
+              key: "max_delta_deg",
+              label: "单步最大 |Δq| (°)",
+              type: "number",
+              step: 0.1,
+            },
+            {
+              key: "stream_max_rad_s",
+              label: "流速率上限 (rad/s)",
+              type: "number",
+              step: 0.05,
+            },
+            {
+              key: "max_commands",
+              label: "返回命令条数上限",
+              type: "number",
+              step: 100,
+              hint: "实验室短段 20000 足够",
+            },
           ],
           after: function (ctx, data) {
             ctx.export = window.ArmClientRecipes.responseJson(data) || data;
@@ -1018,250 +1326,7 @@
         },
       ],
     },
-    {
-      id: "ec616_gplus_server",
-      title: "G+ 服务项（G3/G4/G6/G7）",
-      summary:
-        "仅跑服务端能力：加载 → 规划 → batch server_service。G1/G2/G5 交卷请用「G1 交卷分析」配方。",
-      profileHint: "elite_ec616",
-      steps: [
-        {
-          id: "load",
-          title: "① 加载构型",
-          op: "POST /api/runtime/load-profile",
-          kind: "openapi",
-          defaults: { id: "elite_ec616" },
-          fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] }],
-        },
-        {
-          id: "gplus_dash",
-          title: "② G+ 仪表盘",
-          op: "GET /api/gplus/dashboard",
-          kind: "openapi",
-          defaults: {},
-          fields: [],
-        },
-        {
-          id: "plan",
-          title: "③ 规划一路（供 G3/G6）",
-          op: "POST /api/plan/run",
-          kind: "openapi",
-          defaults: function (ctx) {
-            return {
-              start: ctx.start_q || clone(EC616_R5_DEMO_START),
-              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
-              params: { algorithm: "bi_rrt", seed: 7 },
-            };
-          },
-          fields: [
-            { key: "start", label: "start", type: "json", syncJoints: true },
-            { key: "goal", label: "goal", type: "json", syncJoints: true },
-            { key: "params", label: "params", type: "json" },
-          ],
-        },
-        {
-          id: "batch",
-          title: "④ 批量服务项",
-          op: "POST /api/gplus/batch-offline",
-          kind: "openapi",
-          hint: "只跑 server_service；不含 G1/G2/G5",
-          defaults: {
-            only_offline_ready: true,
-            params_by_id: {
-              G3: { require_executable: true },
-              G4: { dry_plan_default: true, run_plan: false },
-            },
-          },
-          fields: [
-            { key: "only_offline_ready", label: "only_offline_ready", type: "boolean" },
-            { key: "params_by_id", label: "params_by_id", type: "json" },
-          ],
-        },
-      ],
-    },
-    {
-      id: "ec616_gplus_g1",
-      title: "G1 交卷分析（Client 备料）",
-      summary:
-        "Client 准备材料：加载 → 规划 → 导出 → pull-run 采数 → POST G1/analyze。默认 dry_run 可演示；服务端不伪造 measured。",
-      profileHint: "elite_ec616",
-      steps: [
-        {
-          id: "load",
-          title: "① 加载构型",
-          op: "POST /api/runtime/load-profile",
-          kind: "openapi",
-          defaults: { id: "elite_ec616" },
-          fields: [
-            { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
-          ],
-          after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data);
-            var profile = (p && p.profile) || p || {};
-            if (Array.isArray(profile.start_q) && profile.start_q.length)
-              ctx.start_q = profile.start_q;
-            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
-              ctx.goal_q = profile.goal_q;
-          },
-        },
-        {
-          id: "plan",
-          title: "② 规划路径",
-          op: "POST /api/plan/run",
-          kind: "openapi",
-          defaults: function (ctx) {
-            return {
-              start: ctx.start_q || clone(EC616_R5_DEMO_START),
-              goal: ctx.goal_q || clone(EC616_R5_DEMO_GOAL),
-              params: { algorithm: "bi_rrt", seed: 7 },
-              store: true,
-            };
-          },
-          fields: [
-            { key: "start", label: "start", type: "json", syncJoints: true },
-            { key: "goal", label: "goal", type: "json", syncJoints: true },
-            { key: "params", label: "params", type: "json" },
-          ],
-          after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data) || {};
-            ctx.plan_brief = {
-              ok: p.ok,
-              algorithm: (p.params && p.params.algorithm) || (p.result && p.result.algorithm),
-              message: p.message || (p.result && p.result.message),
-            };
-          },
-        },
-        {
-          id: "export",
-          title: "③ 导出 EC 契约",
-          op: "POST /api/execution/export",
-          kind: "openapi",
-          defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
-          fields: [
-            {
-              key: "adapter_id",
-              label: "adapter_id",
-              type: "select",
-              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
-            },
-            { key: "max_commands", label: "max_commands", type: "number" },
-          ],
-          after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data) || {};
-            ctx.commands = p.commands || [];
-            ctx.nominal = p.nominal || [];
-            ctx.export = p;
-          },
-        },
-        {
-          id: "pull",
-          title: "④ Client 执行采数",
-          kind: "local",
-          localPath: "/api/ec616/pull-run",
-          hint: "真机：勾选「真机执行」+ 连接/Arm；取消 dry_run。analyze=false 把 measured 留给 G1",
-          defaults: function (ctx, opts) {
-            var body = {
-              base_url: opts.base_url,
-              timeout_s: opts.timeout_s,
-              dry_run: !opts.live,
-              analyze: false,
-              adapter_id: "ec616_tt",
-              e_max_deg: 5,
-              fault_debounce: 5,
-              monitor_stale_s: 0.5,
-              tt_overrun_s: 2.0,
-              tt_lead_samples: 6,
-              commands: ctx.commands || null,
-            };
-            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
-            return body;
-          },
-          fields: [
-            {
-              key: "dry_run",
-              label: "dry_run（勾选=仿真不写真机）",
-              type: "boolean",
-              hint: "真机请取消勾选，或勾选顶栏「真机执行」",
-            },
-            { key: "analyze", label: "analyze（建议 false，交卷给 G1）", type: "boolean" },
-            { key: "adapter_id", label: "adapter_id", type: "string" },
-            { key: "robot_ip", label: "robot_ip（可空=用侧栏已连接 IP）", type: "string" },
-            { key: "e_max_deg", label: "e_max_deg", type: "number" },
-            {
-              key: "tt_overrun_s",
-              label: "tt_overrun_s（落后容差秒）",
-              type: "number",
-              hint: "墙钟落后规划超过该值 → TT_OVERRUN；真机建议 1–3",
-            },
-            {
-              key: "tt_lead_samples",
-              label: "tt_lead_samples（缓冲超前点数）",
-              type: "number",
-            },
-            { key: "commands", label: "commands", type: "json" },
-          ],
-          after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data) || {};
-            var ex = p.execution || p;
-            ctx.measured = ex.measured || (p.execution && p.execution.measured) || [];
-            ctx.stop_reason = ex.stop_reason || p.stop_reason;
-            ctx.pull = p;
-            var cfg = (ex && ex.config) || (p.execution && p.execution.config) || {};
-            if (cfg.e_max_deg != null) ctx.pull_e_max_deg = cfg.e_max_deg;
-            if (cfg.fault_debounce != null)
-              ctx.pull_fault_debounce = cfg.fault_debounce;
-          },
-        },
-        {
-          id: "g1_analyze",
-          title: "⑤ G1 交卷分析",
-          op: "POST /api/gplus/modules/{module_id}/analyze",
-          kind: "openapi",
-          pathParams: { module_id: "G1" },
-          hint: "把 Client 采到的 measured + nominal 交给服务端分析",
-          defaults: function (ctx) {
-            return {
-              materials: {
-                adapter_id: "ec616_tt",
-                measured: ctx.measured || [],
-                nominal: ctx.nominal || [],
-                commands: ctx.commands || [],
-                plan: ctx.plan_brief || null,
-                stop_reason: ctx.stop_reason || null,
-                // Match live pull gate; 3° rejects most real EC616 streams.
-                e_max_deg:
-                  ctx.pull_e_max_deg != null ? ctx.pull_e_max_deg : 8,
-                fault_debounce:
-                  ctx.pull_fault_debounce != null
-                    ? ctx.pull_fault_debounce
-                    : 8,
-                lag_max_s: 0.35,
-              },
-            };
-          },
-          fields: [{ key: "materials", label: "materials", type: "json" }],
-        },
-      ],
-    },
-    {
-      id: "ec616_gplus_offline",
-      title: "G+ 服务项（兼容旧名）",
-      summary: "同 ec616_gplus_server。G1 请用 ec616_gplus_g1。",
-      profileHint: "elite_ec616",
-      steps: [], // filled below
-    },
   ];
-
-  // Alias old recipe id to server-only steps
-  (function () {
-    var server = RECIPES.find(function (r) {
-      return r.id === "ec616_gplus_server";
-    });
-    var legacy = RECIPES.find(function (r) {
-      return r.id === "ec616_gplus_offline";
-    });
-    if (server && legacy) legacy.steps = server.steps.slice();
-  })();
 
   function listRecipes() {
     return RECIPES.map(function (r) {
@@ -1270,7 +1335,6 @@
       else if (/_r3_/.test(r.id)) badge = "R3";
       else if (/_r4_/.test(r.id)) badge = "R4";
       else if (/_r8_/.test(r.id)) badge = "R8";
-      else if (/gplus/.test(r.id)) badge = "G+";
       else if (/_r5_r9_/.test(r.id)) badge = "R5+R9";
       else if (/_r5_/.test(r.id)) badge = "R5";
       return {

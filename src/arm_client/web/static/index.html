@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261201teachTour1" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261202fold" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -194,17 +194,22 @@
       </section>
 
       <section class="panel grow detail-panel" id="detailPanel">
-        <h2><img class="icon" src="/static/icons/metrics.png" alt="" />画布与结果</h2>
+        <h2 class="detail-panel-head">
+          <span class="detail-panel-title"><img class="icon" src="/static/icons/metrics.png" alt="" />画布与结果</span>
+          <button id="btnVizFold" class="btn ghost compact" type="button" aria-controls="vizStage" aria-expanded="true" title="折叠三维画布，把空间留给下方结果">折叠画布</button>
+        </h2>
 
         <div class="viz-stage" id="vizStage">
-          <div id="vizHost" class="viz-host" aria-label="Three.js workspace"></div>
-          <div id="vizEmpty" class="viz-empty">
-            <div class="viz-empty-title">三维工作区</div>
-            <p class="muted">加载构型后显示模型；连接机械臂后同步实测关节角。</p>
-          </div>
-          <div id="vizLoadBanner" class="viz-load-banner" hidden>
-            <span class="spinner"></span>
-            <span id="vizLoadText">正在加载网格…</span>
+          <div class="viz-body" id="vizBody">
+            <div id="vizHost" class="viz-host" aria-label="Three.js workspace"></div>
+            <div id="vizEmpty" class="viz-empty">
+              <div class="viz-empty-title">三维工作区</div>
+              <p class="muted">加载构型后显示模型；连接机械臂后同步实测关节角。</p>
+            </div>
+            <div id="vizLoadBanner" class="viz-load-banner" hidden>
+              <span class="spinner"></span>
+              <span id="vizLoadText">正在加载网格…</span>
+            </div>
           </div>
           <p id="vizHint" class="muted viz-hint">拖拽旋转 · 滚轮缩放</p>
           <div id="liveJointReadout" class="live-joint-readout muted">关节角 —</div>
@@ -379,7 +384,7 @@
   <script src="/static/js/form_sync.js?v=20261201p6u5"></script>
   <script src="/static/js/tours.js?v=20261201teachTour1"></script>
   <script src="/static/js/ux.js?v=20261201teachTour1"></script>
-  <script src="/static/js/recipes.js?v=20261202g1thr"></script>
-  <script src="/static/js/app.js?v=20261202g1thr"></script>
+  <script src="/static/js/recipes.js?v=20261202fold"></script>
+  <script src="/static/js/app.js?v=20261202fold"></script>
 </body>
 </html>
