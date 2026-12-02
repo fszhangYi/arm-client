@@ -880,6 +880,142 @@
     );
   }
 
+  function isG5CalibPayload(payload) {
+    return !!(
+      payload &&
+      typeof payload === "object" &&
+      (payload.module_id === "G5" ||
+        (payload.report &&
+          Array.isArray(payload.report.points) &&
+          payload.report.summary &&
+          (payload.report.gate || payload.report.acceptance_hint)))
+    );
+  }
+
+  function visualizeG5Calib(payload, call) {
+    const rep = payload.report || {};
+    const sum = rep.summary || {};
+    const gate = String(
+      rep.gate || (payload.ok ? "PASS" : rep.incomplete ? "INCOMPLETE" : "FAIL")
+    );
+    const passGate = gate === "PASS";
+    let html = "";
+    html += `<div class="r1-verdict ${
+      passGate ? "ok" : gate === "INCOMPLETE" ? "" : "fail"
+    }">`;
+    html += `<div class="r1-verdict-title">G5 残差 ${escapeHtml(gate)}</div>`;
+    html += `<div class="r1-verdict-sub">${escapeHtml(
+      String(rep.ui_blurb || payload.error || "")
+    )}</div>`;
+    html += `</div>`;
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G5/analyze`));
+    chips.push(
+      chip(`gate=${gate}`, passGate ? "ok" : gate === "INCOMPLETE" ? "" : "fail")
+    );
+    if (sum.n_ok != null)
+      chips.push(chip(`points=${sum.n_ok}/${sum.n_points}`));
+    if (sum.max_pos_err_mm != null)
+      chips.push(chip(`max=${Number(sum.max_pos_err_mm).toFixed(2)}mm`));
+    if (sum.pos_err_m_max != null)
+      chips.push(chip(`tol=${(Number(sum.pos_err_m_max) * 1000).toFixed(1)}mm`));
+    if (rep.label) chips.push(chip(String(rep.label)));
+    if (rep.measured_source) chips.push(chip(`src=${rep.measured_source}`));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+
+    const tcpInfo = rep.tcp || (rep.summary && rep.summary.tcp_enabled != null
+      ? { enabled: rep.summary.tcp_enabled }
+      : null);
+    if (tcpInfo) {
+      const pose = tcpInfo.pose || {};
+      html += `<div class="subhead">TCP</div><div class="viz-chips">`;
+      html += chip(
+        `enabled=${!!tcpInfo.enabled}`,
+        tcpInfo.enabled ? "ok" : ""
+      );
+      if (tcpInfo.source) html += chip(`src=${tcpInfo.source}`);
+      if (pose.xyz)
+        html += chip(
+          "xyz=[" +
+            pose.xyz
+              .map(function (v) {
+                return Number(v).toFixed(3);
+              })
+              .join(",") +
+            "]"
+        );
+      html += `</div>`;
+    }
+    const pts = Array.isArray(rep.points) ? rep.points : [];
+    if (pts.length) {
+      html += tableFromArray(
+        pts.map(function (p, i) {
+          const fl = p.flange || {};
+          const tip = p.tcp_pose || {};
+          return {
+            i: i,
+            id: p.id,
+            ok: p.ok === true ? "✓" : "✗",
+            flange_mm:
+              fl.pos_err_mm != null ? Number(fl.pos_err_mm).toFixed(2) : "",
+            tcp_mm:
+              tip.pos_err_mm != null ? Number(tip.pos_err_mm).toFixed(2) : "",
+            flange_ok:
+              fl.checked === false ? "—" : fl.ok === true ? "✓" : fl.checked ? "✗" : "",
+            tcp_ok:
+              tip.checked === false
+                ? "—"
+                : tip.ok === true
+                  ? "✓"
+                  : tip.checked
+                    ? "✗"
+                    : "",
+            fail: p.fail_class || "",
+            msg: p.message || "",
+          };
+        }),
+        "points_flange_tcp"
+      );
+    }
+    const cmp = Array.isArray(rep.compare) ? rep.compare : [];
+    if (cmp.length) {
+      html += tableFromArray(
+        cmp.map(function (c, i) {
+          return {
+            i: i,
+            id: c.id,
+            before_mm:
+              c.before_pos_err_mm != null
+                ? Number(c.before_pos_err_mm).toFixed(2)
+                : "",
+            after_mm:
+              c.after_pos_err_mm != null
+                ? Number(c.after_pos_err_mm).toFixed(2)
+                : "",
+            delta_mm:
+              c.delta_mm != null ? Number(c.delta_mm).toFixed(2) : "",
+          };
+        }),
+        "before_after"
+      );
+    }
+    const snap = rep.snapshot || {};
+    if (snap.viz || snap.tool) {
+      const viz = snap.viz || {};
+      const tool = snap.tool || {};
+      html += `<div class="subhead">R6 快照</div><div class="viz-chips">`;
+      if (snap.profile_id) html += chip(`profile=${snap.profile_id}`);
+      if (viz.mirror_y != null) html += chip(`mirror_y=${!!viz.mirror_y}`);
+      if (tool.name) html += chip(`tool=${tool.name}`);
+      if (tool.enabled != null) html += chip(`tool_on=${!!tool.enabled}`);
+      html += `</div>`;
+    }
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
+  }
+
   function visualizeG4Bench(payload, call) {
     const rep = payload.report || {};
     const sum = rep.summary || {};
@@ -1339,6 +1475,7 @@
 
   function visualizePayload(payload, call) {
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
+    if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
     if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);
     if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);
     if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
@@ -2234,9 +2371,23 @@
       const id = row.getAttribute("data-step-id");
       const st = recipeStepStatus[id] || { status: "idle" };
       any = true;
+      const recipe = currentRecipe();
+      const step = ((recipe && recipe.steps) || []).find(function (s) {
+        return s.id === id;
+      });
+      const willSkip =
+        st.status !== "passed" &&
+        st.status !== "failed" &&
+        st.status !== "running" &&
+        st.status !== "skipped" &&
+        recipeStepShouldSkip(step);
       row.classList.toggle("is-done", st.status === "passed");
       row.classList.toggle("is-fail", st.status === "failed");
       row.classList.toggle("is-run", st.status === "running");
+      row.classList.toggle(
+        "is-skip",
+        st.status === "skipped" || willSkip
+      );
       row.classList.toggle("is-selected", selectedRecipeStep === id);
       const statusEl = row.querySelector(".recipe-step-status");
       if (statusEl) {
@@ -2247,7 +2398,9 @@
               ? "失败"
               : st.status === "running"
                 ? "执行中…"
-                : "待执行";
+                : st.status === "skipped" || willSkip
+                  ? "将跳过"
+                  : "待执行";
       }
       const viewBtn = row.querySelector("[data-recipe-view]");
       if (viewBtn) viewBtn.disabled = !recipeResults[id];
@@ -2317,6 +2470,423 @@
       }
     }
 
+    function fieldVisible(f) {
+      const vw = f && f.visibleWhen;
+      if (!vw || !vw.key) return true;
+      const cur = Recipes.getByPath(params, vw.key);
+      const s = cur == null ? "" : String(cur);
+      if (vw.equals != null) return s === String(vw.equals);
+      if (vw.notEquals != null) return s !== String(vw.notEquals);
+      if (Array.isArray(vw.in))
+        return vw.in.map(String).indexOf(s) >= 0;
+      if (Array.isArray(vw.notIn))
+        return vw.notIn.map(String).indexOf(s) < 0;
+      return true;
+    }
+
+    function fieldHint(f) {
+      if (f.hintByValue && typeof f.hintByValue === "object") {
+        const cur = Recipes.getByPath(params, f.key);
+        const h = f.hintByValue[cur == null ? "" : String(cur)];
+        if (h) return h;
+      }
+      return f.hint || "";
+    }
+
+    /** G5: switching to manual seeds teach-point template from qs. */
+    function seedG5ManualPointsIfNeeded() {
+      if (String(params.mode || "") !== "manual") return;
+      if (Array.isArray(params.points) && params.points.length) return;
+      const qs = Array.isArray(params.qs) ? params.qs : [];
+      if (!qs.length) {
+        params.points = [
+          {
+            id: "p0",
+            label: "示教点0",
+            q: [0, 0, 0, 0, 0, 0],
+            measured_flange: { xyz: [0, 0, 0] },
+            measured_tcp: { xyz: [0, 0, 0] },
+          },
+        ];
+        return;
+      }
+      params.points = qs.map(function (s, i) {
+        return {
+          id: String((s && s.id) || "p" + i),
+          label: (s && (s.label || s.id)) || "p" + i,
+          q: s && Array.isArray(s.q) ? s.q.slice() : [0, 0, 0, 0, 0, 0],
+          measured_flange: { xyz: [0, 0, 0] },
+          measured_tcp: { xyz: [0, 0, 0] },
+        };
+      });
+    }
+
+    function _numOr0(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    }
+
+    function _readVec3(inputs) {
+      return [
+        _numOr0(inputs[0].value),
+        _numOr0(inputs[1].value),
+        _numOr0(inputs[2].value),
+      ];
+    }
+
+    function _makeVec3(axisLabels, values, step) {
+      const wrap = document.createElement("div");
+      wrap.className = "recipe-vec3";
+      const inputs = [];
+      for (let i = 0; i < 3; i++) {
+        const cell = document.createElement("label");
+        cell.className = "recipe-vec3-cell";
+        const ax = document.createElement("span");
+        ax.className = "muted";
+        ax.textContent = axisLabels[i];
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.step = step || "any";
+        inp.className = "recipe-field-input";
+        const v = values && values[i];
+        inp.value = v == null || v === "" ? "" : String(v);
+        cell.appendChild(ax);
+        cell.appendChild(inp);
+        wrap.appendChild(cell);
+        inputs.push(inp);
+      }
+      return { wrap: wrap, inputs: inputs };
+    }
+
+    function _poseObj(raw) {
+      if (!raw || typeof raw !== "object") return { xyz: [0, 0, 0], rpy: null };
+      const xyz = Array.isArray(raw.xyz) ? raw.xyz.slice(0, 3) : [0, 0, 0];
+      while (xyz.length < 3) xyz.push(0);
+      const rpy =
+        Array.isArray(raw.rpy) && raw.rpy.length >= 3 ? raw.rpy.slice(0, 3) : null;
+      return { xyz: xyz, rpy: rpy };
+    }
+
+    function _bindVecCommit(inputs, fn) {
+      inputs.forEach(function (inp) {
+        inp.addEventListener("change", fn);
+        inp.addEventListener("input", fn);
+      });
+    }
+
+    /** Structured TCP editor: null = use profile tool; else {enabled, pose}. */
+    function buildTcpFieldEditor(f, cur) {
+      const root = document.createElement("div");
+      root.className = "recipe-struct tcp-editor";
+
+      const sel = document.createElement("select");
+      sel.className = "recipe-field-input";
+      [
+        { v: "profile", t: "用构型 tool（推荐）" },
+        { v: "custom", t: "自定义 TCP" },
+      ].forEach(function (o) {
+        const opt = document.createElement("option");
+        opt.value = o.v;
+        opt.textContent = o.t;
+        sel.appendChild(opt);
+      });
+      const isCustom = cur != null && typeof cur === "object";
+      sel.value = isCustom ? "custom" : "profile";
+      root.appendChild(sel);
+
+      const customHost = document.createElement("div");
+      customHost.className = "recipe-struct-body";
+      customHost.hidden = !isCustom;
+
+      const enLab = document.createElement("label");
+      enLab.className = "recipe-inline-check";
+      const en = document.createElement("input");
+      en.type = "checkbox";
+      en.checked = isCustom ? cur.enabled !== false : true;
+      enLab.appendChild(en);
+      enLab.appendChild(document.createTextNode(" 启用工具 TCP"));
+      customHost.appendChild(enLab);
+
+      const pose = (isCustom && cur.pose) || {
+        xyz: [0, 0, 0.09],
+        rpy: [0, 0, 0],
+      };
+      const xyzCap = document.createElement("div");
+      xyzCap.className = "recipe-sublabel";
+      xyzCap.textContent = "相对法兰 xyz (m)";
+      customHost.appendChild(xyzCap);
+      const xyz = _makeVec3(
+        ["X", "Y", "Z"],
+        pose.xyz || [0, 0, 0.09],
+        "0.001"
+      );
+      customHost.appendChild(xyz.wrap);
+
+      const rpyCap = document.createElement("div");
+      rpyCap.className = "recipe-sublabel";
+      rpyCap.textContent = "相对法兰 rpy (rad)";
+      customHost.appendChild(rpyCap);
+      const rpy = _makeVec3(
+        ["R", "P", "Y"],
+        pose.rpy || [0, 0, 0],
+        "0.01"
+      );
+      customHost.appendChild(rpy.wrap);
+      root.appendChild(customHost);
+
+      function commit() {
+        if (sel.value === "profile") {
+          Recipes.setByPath(params, f.key, null);
+        } else {
+          Recipes.setByPath(params, f.key, {
+            enabled: !!en.checked,
+            pose: {
+              xyz: _readVec3(xyz.inputs),
+              rpy: _readVec3(rpy.inputs),
+            },
+          });
+        }
+        customHost.hidden = sel.value !== "custom";
+        setStepParamObj(step.id, params);
+        syncRawFromObj();
+      }
+      sel.addEventListener("change", commit);
+      en.addEventListener("change", commit);
+      _bindVecCommit(xyz.inputs.concat(rpy.inputs), commit);
+      return root;
+    }
+
+    /** Teach-point cards: id / q / measured_flange / measured_tcp. */
+    function buildG5PointsEditor(f, cur) {
+      const root = document.createElement("div");
+      root.className = "recipe-struct g5-points-editor";
+      let points = Array.isArray(cur)
+        ? JSON.parse(JSON.stringify(cur))
+        : [];
+
+      function commitList(list, rerender) {
+        points = list;
+        Recipes.setByPath(params, f.key, points);
+        setStepParamObj(step.id, params);
+        syncRawFromObj();
+        if (rerender) paint();
+      }
+
+      function paint() {
+        root.innerHTML = "";
+        if (!points.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted recipe-param-empty";
+          empty.textContent = "尚无示教点，点下方「添加示教点」。";
+          root.appendChild(empty);
+        }
+        points.forEach(function (p, idx) {
+          if (!p || typeof p !== "object") p = {};
+          const card = document.createElement("div");
+          card.className = "g5-point-card";
+
+          const head = document.createElement("div");
+          head.className = "g5-point-head";
+          const title = document.createElement("strong");
+          title.textContent = "点 " + (idx + 1);
+          head.appendChild(title);
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "btn ghost compact";
+          rm.textContent = "删除";
+          rm.addEventListener("click", function (ev) {
+            ev.preventDefault();
+            const next = points.slice();
+            next.splice(idx, 1);
+            commitList(next, true);
+          });
+          head.appendChild(rm);
+          card.appendChild(head);
+
+          const idRow = document.createElement("div");
+          idRow.className = "recipe-struct-grid2";
+          function textCell(label, key, val) {
+            const lab = document.createElement("label");
+            lab.className = "recipe-vec3-cell";
+            const cap = document.createElement("span");
+            cap.className = "muted";
+            cap.textContent = label;
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.className = "recipe-field-input";
+            inp.value = val == null ? "" : String(val);
+            inp.addEventListener("change", function () {
+              const next = JSON.parse(JSON.stringify(points));
+              next[idx][key] = inp.value;
+              commitList(next, false);
+            });
+            lab.appendChild(cap);
+            lab.appendChild(inp);
+            return lab;
+          }
+          idRow.appendChild(textCell("id", "id", p.id || "p" + idx));
+          idRow.appendChild(
+            textCell("标签", "label", p.label || p.id || "")
+          );
+          card.appendChild(idRow);
+
+          const qCapRow = document.createElement("div");
+          qCapRow.className = "recipe-field-label-row";
+          const qCap = document.createElement("span");
+          qCap.className = "recipe-sublabel";
+          qCap.textContent = "关节 q (rad×6)";
+          qCapRow.appendChild(qCap);
+          const syncBtn = document.createElement("button");
+          syncBtn.type = "button";
+          syncBtn.className = "btn ghost compact btn-sync-joints";
+          syncBtn.textContent = "同步";
+          syncBtn.title = "从已连接机械臂读当前关节角";
+          qCapRow.appendChild(syncBtn);
+          card.appendChild(qCapRow);
+
+          const q0 = Array.isArray(p.q) ? p.q.slice(0, 6) : [0, 0, 0, 0, 0, 0];
+          while (q0.length < 6) q0.push(0);
+          const qWrap = document.createElement("div");
+          qWrap.className = "recipe-vec6";
+          const qInputs = [];
+          for (let j = 0; j < 6; j++) {
+            const cell = document.createElement("label");
+            cell.className = "recipe-vec3-cell";
+            const ax = document.createElement("span");
+            ax.className = "muted";
+            ax.textContent = "J" + (j + 1);
+            const inp = document.createElement("input");
+            inp.type = "number";
+            inp.step = "0.001";
+            inp.className = "recipe-field-input";
+            inp.value = String(q0[j]);
+            cell.appendChild(ax);
+            cell.appendChild(inp);
+            qWrap.appendChild(cell);
+            qInputs.push(inp);
+          }
+          card.appendChild(qWrap);
+
+          function writeQ(arr) {
+            const next = JSON.parse(JSON.stringify(points));
+            next[idx].q = arr.map(Number);
+            qInputs.forEach(function (inp, j) {
+              inp.value = String(arr[j]);
+            });
+            commitList(next, false);
+          }
+          _bindVecCommit(qInputs, function () {
+            writeQ(qInputs.map(function (inp) {
+              return _numOr0(inp.value);
+            }));
+          });
+          syncBtn.addEventListener("click", async function (ev) {
+            ev.preventDefault();
+            syncBtn.disabled = true;
+            try {
+              const got = await fetchCurrentJointsRad();
+              writeQ(got.q.slice(0, 6));
+              toast("点 " + (idx + 1) + " 关节已同步", "ok");
+            } catch (err) {
+              toast(String(err.message || err), "err");
+            } finally {
+              syncBtn.disabled = false;
+            }
+          });
+
+          function poseBlock(title, key, optionalEmpty) {
+            const block = document.createElement("div");
+            block.className = "g5-pose-block";
+            const fl = _poseObj(p[key]);
+            const capRow = document.createElement("div");
+            capRow.className = "recipe-field-label-row";
+            const cap = document.createElement("span");
+            cap.className = "recipe-sublabel";
+            cap.textContent = title;
+            capRow.appendChild(cap);
+            const rpyLab = document.createElement("label");
+            rpyLab.className = "recipe-inline-check";
+            const rpyCk = document.createElement("input");
+            rpyCk.type = "checkbox";
+            rpyCk.checked = !!fl.rpy;
+            rpyLab.appendChild(rpyCk);
+            rpyLab.appendChild(document.createTextNode(" 含 rpy"));
+            capRow.appendChild(rpyLab);
+            block.appendChild(capRow);
+
+            const xyz = _makeVec3(["X", "Y", "Z"], fl.xyz, "0.001");
+            block.appendChild(xyz.wrap);
+            const rpyHost = document.createElement("div");
+            const rpy = _makeVec3(
+              ["R", "P", "Y"],
+              fl.rpy || [0, 0, 0],
+              "0.01"
+            );
+            rpyHost.appendChild(rpy.wrap);
+            rpyHost.hidden = !rpyCk.checked;
+            block.appendChild(rpyHost);
+
+            function commitPose() {
+              const next = JSON.parse(JSON.stringify(points));
+              const xyzVals = _readVec3(xyz.inputs);
+              const allBlank = xyz.inputs.every(function (inp) {
+                return String(inp.value).trim() === "";
+              });
+              if (optionalEmpty && allBlank) {
+                delete next[idx][key];
+              } else {
+                const pose = { xyz: xyzVals };
+                if (rpyCk.checked) pose.rpy = _readVec3(rpy.inputs);
+                next[idx][key] = pose;
+              }
+              rpyHost.hidden = !rpyCk.checked;
+              commitList(next, false);
+            }
+            rpyCk.addEventListener("change", commitPose);
+            _bindVecCommit(xyz.inputs.concat(rpy.inputs), commitPose);
+            return block;
+          }
+
+          card.appendChild(
+            poseBlock("实测法兰 measured_flange (m)", "measured_flange", false)
+          );
+          card.appendChild(
+            poseBlock(
+              "实测 TCP measured_tcp (m，无工具可留空)",
+              "measured_tcp",
+              true
+            )
+          );
+          root.appendChild(card);
+        });
+
+        const addRow = document.createElement("div");
+        addRow.className = "recipe-field-presets";
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "btn ghost compact";
+        addBtn.textContent = "添加示教点";
+        addBtn.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          const next = points.slice();
+          const n = next.length;
+          next.push({
+            id: "teach" + (n + 1),
+            label: "示教点" + (n + 1),
+            q: [0, 0, 0, 0, 0, 0],
+            measured_flange: { xyz: [0, 0, 0] },
+            measured_tcp: { xyz: [0, 0, 0] },
+          });
+          commitList(next, true);
+        });
+        addRow.appendChild(addBtn);
+        root.appendChild(addRow);
+      }
+
+      paint();
+      return root;
+    }
+
     function rebuildForm() {
       formHost.innerHTML = "";
       if (!fields.length) {
@@ -2325,6 +2895,7 @@
         return;
       }
       fields.forEach((f) => {
+        if (!fieldVisible(f)) return;
         const lab = document.createElement("label");
         lab.className = "recipe-field";
         const title = document.createElement("span");
@@ -2404,8 +2975,19 @@
           }
           input.addEventListener("change", () => {
             Recipes.setByPath(params, f.key, input.value);
+            if (f.key === "mode") {
+              seedG5ManualPointsIfNeeded();
+              if (step.id === "g5_prepare_ok") {
+                recipeCtx.g5_mode = String(input.value || "");
+              }
+            }
             setStepParamObj(step.id, params);
-            syncRawFromObj();
+            // Mode (and similar) may toggle sibling field visibility.
+            if (f.rebuildOnChange !== false) rebuildForm();
+            else syncRawFromObj();
+            if (f.key === "mode" && step.id === "g5_prepare_ok") {
+              patchRecipeStepStatus();
+            }
           });
         } else if (f.type === "multiselect") {
           // Multi-select dropdown; empty selection → [] (G4: 空=全 catalog).
@@ -2480,6 +3062,10 @@
             setStepParamObj(step.id, params);
             syncRawFromObj();
           });
+        } else if (f.type === "tcp") {
+          input = buildTcpFieldEditor(f, cur);
+        } else if (f.type === "g5_points") {
+          input = buildG5PointsEditor(f, cur);
         } else if (f.type === "json") {
           input = document.createElement("textarea");
           input.rows = 3;
@@ -2532,7 +3118,11 @@
             syncRawFromObj();
           });
         }
-        input.classList.add("recipe-field-input");
+        if (f.type === "tcp" || f.type === "g5_points") {
+          input.classList.add("recipe-field-struct");
+        } else {
+          input.classList.add("recipe-field-input");
+        }
         lab.appendChild(input);
         if (Array.isArray(f.presets) && f.presets.length) {
           const presetRow = document.createElement("div");
@@ -2558,6 +3148,12 @@
               }
               Recipes.setByPath(params, f.key, val);
               setStepParamObj(step.id, params);
+              if (f.type === "tcp" || f.type === "g5_points") {
+                rebuildForm();
+                syncRawFromObj();
+                toast((f.label || f.key) + " ← " + (p.label || "预设"), "ok");
+                return;
+              }
               if (f.type === "joints_deg") {
                 input.value = JSON.stringify(radToDeg6(val));
               } else if (f.type === "json") {
@@ -2591,10 +3187,11 @@
           });
           lab.appendChild(presetRow);
         }
-        if (f.hint) {
+        const hintText = fieldHint(f);
+        if (hintText) {
           const h = document.createElement("span");
           h.className = "muted recipe-field-hint";
-          h.textContent = f.hint;
+          h.textContent = hintText;
           lab.appendChild(h);
         }
         formHost.appendChild(lab);
@@ -2611,9 +3208,13 @@
             ev.preventDefault();
             try {
               if (typeof act.apply === "function") act.apply(params, recipeCtx);
+              if (step.id === "g5_prepare_ok" && params.mode) {
+                recipeCtx.g5_mode = String(params.mode);
+              }
               setStepParamObj(step.id, params);
               rebuildForm();
               syncRawFromObj();
+              if (step.id === "g5_prepare_ok") patchRecipeStepStatus();
               toast(act.label || "已应用", "ok");
             } catch (err) {
               toast(String(err.message || err), "err");
@@ -2701,7 +3302,14 @@
         (st.status === "passed" ? " is-done" : "") +
         (st.status === "failed" ? " is-fail" : "") +
         (st.status === "running" ? " is-run" : "") +
+        (st.status === "skipped" ? " is-skip" : "") +
         (selectedRecipeStep === step.id ? " is-selected" : "");
+      const willSkip =
+        st.status !== "passed" &&
+        st.status !== "failed" &&
+        st.status !== "running" &&
+        st.status !== "skipped" &&
+        recipeStepShouldSkip(step);
       const statusText =
         st.status === "passed"
           ? "通过"
@@ -2709,7 +3317,9 @@
             ? "失败"
             : st.status === "running"
               ? "执行中…"
-              : "待执行";
+              : st.status === "skipped" || willSkip
+                ? "将跳过"
+                : "待执行";
       row.innerHTML = `
         <div class="recipe-step-head">
           <span class="recipe-step-title">${escapeHtml(step.title)}</span>
@@ -2800,15 +3410,17 @@
     $("docBrief").textContent = ok
       ? isG2InjectPayload(payload)
         ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过"
-        : isG4BenchPayload(payload)
-          ? "G4 Catalog 跑分 · 成功率/耗时/路径指标；门槛 FAIL 演示步为失败即通过"
-          : isG3GatePayload(payload)
-            ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
-            : isEc616PullPayload(payload)
-              ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
-              : isPlanStepResult(selectedRecipeStep, payload)
-                ? "规划结果 · 三维画布播放路径/轨迹动画"
-                : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
+        : isG5CalibPayload(payload)
+          ? "G5 标定残差 · FK↔实测；FAIL 演示步为失败即通过"
+          : isG4BenchPayload(payload)
+            ? "G4 Catalog 跑分 · 成功率/耗时/路径指标；门槛 FAIL 演示步为失败即通过"
+            : isG3GatePayload(payload)
+              ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
+              : isEc616PullPayload(payload)
+                ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+                : isPlanStepResult(selectedRecipeStep, payload)
+                  ? "规划结果 · 三维画布播放路径/轨迹动画"
+                  : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
       : "功能组合步骤失败";
     $("docDetails").classList.add("hidden");
     $("reqBox").classList.add("hidden");
@@ -2928,7 +3540,9 @@
           const gate =
             rj.report && rj.report.gate != null ? String(rj.report.gate) : "";
           const want =
-            rj.module_id === "G4" || (rj.report && rj.report.trials)
+            rj.module_id === "G4" ||
+            rj.module_id === "G5" ||
+            (rj.report && (rj.report.trials || rj.report.points))
               ? "FAIL"
               : "REJECT";
           throw new Error(
@@ -3074,6 +3688,15 @@
     });
   }
 
+  function recipeStepShouldSkip(step) {
+    if (!step || typeof step.skipWhen !== "function") return false;
+    try {
+      return !!step.skipWhen(recipeCtx || {});
+    } catch (e) {
+      return false;
+    }
+  }
+
   async function runRecipeStep(stepId, opts) {
     opts = opts || {};
     if (busy && !opts.fromAll) return false;
@@ -3081,6 +3704,32 @@
     if (!recipe) return false;
     const step = (recipe.steps || []).find((s) => s.id === stepId);
     if (!step) return false;
+
+    if (recipeStepShouldSkip(step)) {
+      const reason =
+        "已选真机 manual 路径，跳过链路超差演示（④⑤）";
+      recipeStepStatus[step.id] = { status: "skipped", detail: reason };
+      recipeResults[step.id] = {
+        title: step.title,
+        ok: true,
+        payload: {
+          ok: true,
+          skipped: true,
+          reason: reason,
+          ui_blurb: reason,
+        },
+        call: null,
+      };
+      selectedRecipeStep = step.id;
+      renderRecipePanel(opts.fromAll ? { soft: true } : undefined);
+      if (!opts.fromAll) {
+        showRecipePanel(step.title, recipeResults[step.id].payload, true, null, {
+          overview: Object.keys(recipeResults).length > 1,
+        });
+        toast(step.title + " · 已跳过", "ok");
+      }
+      return true;
+    }
 
     if (!flushRecipeRawEditor(step.id)) {
       return false;
@@ -3146,6 +3795,19 @@
           if (s.id === "g4_reject" || s.id === "g4_pass_again")
             refreshStepParamsFromDefaults(s);
         });
+      }
+      // After G5 prepare, refresh analyze materials from ctx.
+      if (step.id === "g5_prepare_ok") {
+        const a = (recipe.steps || []).find(function (s) {
+          return s.id === "g5_analyze_pass";
+        });
+        if (a) refreshStepParamsFromDefaults(a);
+      }
+      if (step.id === "g5_prepare_fail") {
+        const a = (recipe.steps || []).find(function (s) {
+          return s.id === "g5_analyze_fail";
+        });
+        if (a) refreshStepParamsFromDefaults(a);
       }
       const packed = recipeStepPayload(step, data);
       const viz = packed.payload != null ? packed.payload : packed;

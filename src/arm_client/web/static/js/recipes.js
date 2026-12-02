@@ -2423,6 +2423,359 @@
         },
       ],
     },
+    {
+      id: "ec616_gplus_g5",
+      title: "G5 标定残差交卷",
+      paramsVersion: "2026-12-02-g5form",
+      summary:
+        "先选路径：fk_self=无真机验链路；manual=示教法兰/TCP。材料含 tcp、measured_flange、measured_tcp；服务端对比 FK 法兰与法兰×TCP。仅 fk_self 跑超差 FAIL 演示。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G5 请保持 elite_ec616",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            var loaded = (p && p.loaded) || {};
+            var robot = loaded.robot || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            else if (Array.isArray(robot.start_q) && robot.start_q.length)
+              ctx.start_q = robot.start_q;
+            else ctx.start_q = clone(EC616_START);
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+            else if (Array.isArray(robot.goal_q) && robot.goal_q.length)
+              ctx.goal_q = robot.goal_q;
+            else ctx.goal_q = clone(EC616_GOAL);
+          },
+        },
+        {
+          id: "g5_prepare_ok",
+          title: "② 选路径并备料",
+          kind: "local",
+          localPath: "/api/ec616/g5/prepare-materials",
+          hint:
+            "fk_self：模型法兰/TCP 自比。manual：填 tcp + measured_flange / measured_tcp（无工具可只填法兰）。",
+          defaults: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s || 60,
+              mode: "fk_self",
+              tcp: null,
+              qs: [
+                {
+                  id: "start",
+                  label: "构型 start_q",
+                  q: ctx.start_q || clone(EC616_START),
+                },
+                {
+                  id: "goal",
+                  label: "构型 goal_q",
+                  q: ctx.goal_q || clone(EC616_GOAL),
+                },
+              ],
+              points: [
+                {
+                  id: "teach1",
+                  label: "示教点1",
+                  q: ctx.start_q || clone(EC616_START),
+                  measured_flange: { xyz: [0, 0, 0] },
+                  measured_tcp: { xyz: [0, 0, 0] },
+                },
+              ],
+              pos_err_m_max: 0.005,
+              rot_err_rad_max: 0.02,
+              include_snapshot: true,
+              label: "fk_self",
+            };
+          },
+          paramActions: [
+            {
+              id: "path_pipeline",
+              label: "路径：链路 fk_self",
+              apply: function (params, ctx) {
+                params.mode = "fk_self";
+                params.label = "fk_self";
+                params.qs = [
+                  {
+                    id: "start",
+                    label: "构型 start_q",
+                    q: (ctx && ctx.start_q) || clone(EC616_START),
+                  },
+                  {
+                    id: "goal",
+                    label: "构型 goal_q",
+                    q: (ctx && ctx.goal_q) || clone(EC616_GOAL),
+                  },
+                ];
+              },
+            },
+            {
+              id: "path_manual",
+              label: "路径：真机 manual",
+              apply: function (params, ctx) {
+                params.mode = "manual";
+                params.label = "manual";
+                params.tcp = {
+                  enabled: true,
+                  pose: { xyz: [0, 0, 0.09], rpy: [0, 0, 0] },
+                };
+                params.points = [
+                  {
+                    id: "teach1",
+                    label: "示教点1",
+                    q: (ctx && ctx.start_q) || clone(EC616_START),
+                    measured_flange: { xyz: [0, 0, 0] },
+                    measured_tcp: { xyz: [0, 0, 0] },
+                  },
+                  {
+                    id: "teach2",
+                    label: "示教点2",
+                    q: (ctx && ctx.goal_q) || clone(EC616_GOAL),
+                    measured_flange: { xyz: [0, 0, 0] },
+                    measured_tcp: { xyz: [0, 0, 0] },
+                  },
+                ];
+              },
+            },
+            {
+              id: "tcp_off",
+              label: "无工具（仅法兰）",
+              apply: function (params) {
+                params.tcp = {
+                  enabled: false,
+                  pose: { xyz: [0, 0, 0], rpy: [0, 0, 0] },
+                };
+                if (Array.isArray(params.points)) {
+                  params.points = params.points.map(function (p) {
+                    var n = clone(p);
+                    delete n.measured_tcp;
+                    if (!n.measured_flange && n.measured_xyz) {
+                      n.measured_flange = { xyz: n.measured_xyz };
+                    }
+                    return n;
+                  });
+                }
+              },
+            },
+          ],
+          fields: [
+            {
+              key: "mode",
+              label: "验收路径",
+              type: "select",
+              options: ["fk_self", "manual"],
+              hintByValue: {
+                fk_self: "无真机：模型法兰/TCP 自比验链路",
+                manual: "真机：填 tcp + 法兰/TCP 实测",
+              },
+            },
+            {
+              key: "tcp",
+              label: "TCP（法兰系）",
+              type: "tcp",
+              hint: "默认用构型 tool；自定义可填相对法兰 xyz/rpy。无工具点下方「无工具」。",
+            },
+            {
+              key: "qs",
+              label: "采样关节 qs",
+              type: "json",
+              visibleWhen: { key: "mode", equals: "fk_self" },
+              hint: "[{id, q}]；生成 measured_flange / measured_tcp",
+            },
+            {
+              key: "points",
+              label: "示教点",
+              type: "g5_points",
+              visibleWhen: { key: "mode", equals: "manual" },
+              hint:
+                "每点填关节 q（可同步真机）+ 法兰实测；有工具再填 TCP 实测。姿态勾选「含 rpy」。",
+            },
+            {
+              key: "pos_err_m_max",
+              label: "位置门槛 (m)",
+              type: "number",
+              step: 0.001,
+              presets: [
+                { label: "5mm", value: 0.005 },
+                { label: "2mm", value: 0.002 },
+              ],
+            },
+            {
+              key: "rot_err_rad_max",
+              label: "姿态门槛 (rad)",
+              type: "number",
+              step: 0.005,
+              visibleWhen: { key: "mode", equals: "manual" },
+              hint: "填了 rpy 才卡姿态",
+              presets: [
+                { label: "0.02", value: 0.02 },
+                { label: "0.05", value: 0.05 },
+              ],
+            },
+            {
+              key: "include_snapshot",
+              label: "附带 R6 快照",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g5_prepare_ok = data;
+            ctx.g5_mode = (data && data.mode) || "fk_self";
+            ctx.g5_materials = (data && data.materials) || null;
+            ctx.g5_points =
+              (data && data.materials && data.materials.points) || null;
+          },
+        },
+        {
+          id: "g5_analyze_pass",
+          title: "③ 交卷分析",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G5" },
+          expectBodyOk: true,
+          hint:
+            "提交②的 materials。fk_self 应 PASS；manual 为真实残差——超差则本步失败（说明要标定，不是演示）。",
+          defaults: function (ctx) {
+            return {
+              materials: ctx.g5_materials || {
+                points: [],
+                pos_err_m_max: 0.005,
+                include_snapshot: true,
+              },
+            };
+          },
+          fields: [
+            {
+              key: "materials.tcp",
+              label: "tcp",
+              type: "json",
+            },
+            {
+              key: "materials.points",
+              label: "points（flange/tcp）",
+              type: "json",
+            },
+            {
+              key: "materials.pos_err_m_max",
+              label: "位置门槛 (m)",
+              type: "number",
+              step: 0.001,
+            },
+            {
+              key: "materials.include_snapshot",
+              label: "附带 R6 快照",
+              type: "boolean",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g5_pass = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g5_prepare_fail",
+          title: "④ 链路演示：故意超差备料",
+          kind: "local",
+          localPath: "/api/ec616/g5/prepare-materials",
+          hint: "仅 fk_self 路径；真机 manual 一键会跳过。",
+          skipWhen: function (ctx) {
+            return String(ctx.g5_mode || "") === "manual";
+          },
+          defaults: function (ctx, opts) {
+            return {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s || 60,
+              mode: "fk_offset",
+              offset_xyz: [0.02, 0, 0],
+              qs: [
+                {
+                  id: "start",
+                  label: "构型 start_q",
+                  q: ctx.start_q || clone(EC616_START),
+                },
+                {
+                  id: "goal",
+                  label: "构型 goal_q",
+                  q: ctx.goal_q || clone(EC616_GOAL),
+                },
+              ],
+              pos_err_m_max: 0.005,
+              include_snapshot: true,
+              label: "fk_offset",
+              compare_before: ctx.g5_points || null,
+            };
+          },
+          fields: [
+            {
+              key: "offset_xyz",
+              label: "偏移 xyz (m)",
+              type: "json",
+              hint: "默认 +20mm X，只为演示门槛 FAIL",
+            },
+            {
+              key: "qs",
+              label: "采样关节 qs",
+              type: "json",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g5_prepare_fail = data;
+            ctx.g5_materials_fail = (data && data.materials) || null;
+          },
+        },
+        {
+          id: "g5_analyze_fail",
+          title: "⑤ 链路演示：交卷应 FAIL",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G5" },
+          expectBodyOk: false,
+          hint: "仅 fk_self 路径；门禁 FAIL 即本步通过。真机 manual 跳过。",
+          skipWhen: function (ctx) {
+            return String(ctx.g5_mode || "") === "manual";
+          },
+          defaults: function (ctx) {
+            return {
+              materials: ctx.g5_materials_fail || {
+                points: [],
+                pos_err_m_max: 0.005,
+                label: "fk_offset",
+              },
+            };
+          },
+          fields: [
+            {
+              key: "materials.points",
+              label: "points",
+              type: "json",
+            },
+            {
+              key: "materials.compare_before",
+              label: "compare_before",
+              type: "json",
+              hint: "与②对比，看 delta_mm",
+            },
+          ],
+          after: function (ctx, data) {
+            ctx.g5_fail = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+      ],
+    },
   ];
 
   function listRecipes() {
@@ -2551,6 +2904,21 @@
           log_events: [],
           dry_run: true,
         };
+      }
+    }
+    // G5 analyze: prefer materials from prepare steps.
+    if (step.id === "g5_analyze_pass") {
+      if (ctx && ctx.g5_materials && typeof ctx.g5_materials === "object") {
+        merged.materials = clone(ctx.g5_materials);
+      }
+    }
+    if (step.id === "g5_analyze_fail") {
+      if (
+        ctx &&
+        ctx.g5_materials_fail &&
+        typeof ctx.g5_materials_fail === "object"
+      ) {
+        merged.materials = clone(ctx.g5_materials_fail);
       }
     }
     return merged;

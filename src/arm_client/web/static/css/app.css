@@ -1167,6 +1167,10 @@ input, select {
 .recipe-step.is-done { border-color: rgba(74, 222, 128, 0.4); }
 .recipe-step.is-fail { border-color: rgba(248, 113, 113, 0.45); }
 .recipe-step.is-run { border-color: rgba(251, 191, 36, 0.45); }
+.recipe-step.is-skip {
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.72;
+}
 .recipe-step-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
@@ -1270,6 +1274,82 @@ input, select {
 .recipe-params .recipe-param-json.is-bad,
 .recipe-params .recipe-field-input.is-bad {
   border-color: rgba(248, 113, 113, 0.7);
+}
+.recipe-params .recipe-field-struct {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.recipe-params .recipe-struct-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(58, 77, 102, 0.55);
+  background: rgba(8, 12, 20, 0.35);
+}
+.recipe-params .recipe-sublabel {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.recipe-params .recipe-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.recipe-params .recipe-inline-check input {
+  width: auto;
+  margin: 0;
+}
+.recipe-params .recipe-vec3,
+.recipe-params .recipe-vec6,
+.recipe-params .recipe-struct-grid2 {
+  display: grid;
+  gap: 6px;
+}
+.recipe-params .recipe-vec3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.recipe-params .recipe-vec6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.recipe-params .recipe-struct-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 720px) {
+  .recipe-params .recipe-vec6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+.recipe-params .recipe-vec3-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.recipe-params .recipe-vec3-cell > span {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.recipe-params .g5-point-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(58, 77, 102, 0.6);
+  background: rgba(8, 12, 20, 0.4);
+}
+.recipe-params .g5-point-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.recipe-params .g5-pose-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(58, 77, 102, 0.45);
 }
 .recipe-param-hint { margin: 4px 0 0; font-size: 10.5px; }
 .recipe-param-empty { margin: 4px 0; font-size: 11.5px; }

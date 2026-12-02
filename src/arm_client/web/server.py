@@ -132,6 +132,38 @@ class Ec616G2ScenarioBody(BaseModel):
     robot_ip: str | None = Field(None, description="真机控箱 IP；可空=用侧栏会话")
 
 
+class Ec616G5PrepareBody(BaseModel):
+    """G5: build analyze materials (FK self-check / offset / manual teach)."""
+
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=60.0, gt=1.0, le=600.0)
+    mode: str = Field(
+        default="fk_self",
+        description="fk_self | fk_offset | manual",
+    )
+    qs: list[dict[str, Any]] | None = Field(
+        None, description="[{id,q}]；fk_self/fk_offset 用 Planner FK 生成 measured"
+    )
+    points: list[dict[str, Any]] | None = Field(
+        None,
+        description="manual：[{id,q,measured_flange?,measured_tcp?}]；旧 measured_xyz→法兰",
+    )
+    tcp: dict[str, Any] | None = Field(
+        None,
+        description="法兰系 TCP {enabled?,pose:{xyz,rpy}}；省略则用构型 tool",
+    )
+    offset_xyz: list[float] | None = Field(
+        default=None, description="fk_offset 叠加 m；默认 [0.02,0,0]"
+    )
+    pos_err_m_max: float = Field(0.005, gt=0)
+    rot_err_rad_max: float = Field(0.02, gt=0)
+    include_snapshot: bool = True
+    label: str | None = None
+    compare_before: list[dict[str, Any]] | None = Field(
+        None, description="可选前次 points，供 G5 前后对比"
+    )
+
+
 class Ec616HilExportGateBody(BaseModel):
     """R4 white-box: call Planner export with tightened TT limits; expect 409."""
 
@@ -893,6 +925,36 @@ def create_app(
         from arm_client.g2_scenarios import catalog
 
         return catalog()
+
+    @app.get("/api/ec616/g5/catalog")
+    def ec616_g5_catalog() -> dict[str, Any]:
+        """G5 prepare modes for Client materials."""
+        from arm_client.g5_materials import catalog
+
+        return catalog()
+
+    @app.post("/api/ec616/g5/prepare-materials")
+    def ec616_g5_prepare_materials(body: Ec616G5PrepareBody) -> dict[str, Any]:
+        """G5: build points materials for Planner /analyze."""
+        from arm_client.g5_materials import prepare_materials
+
+        out = prepare_materials(
+            base_url=body.base_url,
+            timeout_s=body.timeout_s,
+            mode=body.mode,
+            qs=body.qs,
+            points=body.points,
+            tcp=body.tcp,
+            offset_xyz=body.offset_xyz,
+            pos_err_m_max=body.pos_err_m_max,
+            rot_err_rad_max=body.rot_err_rad_max,
+            include_snapshot=body.include_snapshot,
+            label=body.label,
+            compare_before=body.compare_before,
+        )
+        if not out.get("ok"):
+            raise HTTPException(status_code=400, detail=out.get("error") or out)
+        return out
 
     @app.post("/api/ec616/g2/run-scenario")
     def ec616_g2_run_scenario(body: Ec616G2ScenarioBody) -> dict[str, Any]:
