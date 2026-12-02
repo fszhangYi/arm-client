@@ -27,7 +27,7 @@
   const COACH_STEPS = [
     {
       title: "欢迎使用 Arm Client",
-      body: "面向 EC616 的本机验收控制台：连上 Planner 后，优先用「功能组合」跑 R1/R3/R4 或 R8 API 冒烟；「单接口」留给排障。",
+      body: "面向 EC616 的本机验收控制台：连上 Planner 后，优先用「功能组合」跑 R1/R3/R4 或 R8 API 冒烟；G+ 交卷请选 ec616_gplus_g1…g11，示教目录有 G+ 专项流程；「单接口」留给排障。",
     },
     {
       title: "加载清单，再跑组合",
@@ -35,7 +35,7 @@
     },
     {
       title: "示教目录",
-      body: "顶栏「示教」可选择多种分步流程（主路径、R1/R5/R8、MoveIt、单接口、真机安全等）。选一条即可高亮跟着做。",
+      body: "顶栏「示教」含主路径、R1/R5/R8、MoveIt，以及 G+（recipe_gplus_g1…g11）——会高亮 #recipeSelect、步骤与一键运行。",
     },
   ];
 

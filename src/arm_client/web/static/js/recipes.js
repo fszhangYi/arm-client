@@ -975,6 +975,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "点「运行此步」；期望 elite_ec616 载入。失败：Planner 未连接。",
           defaults: { id: "elite_ec616" },
           fields: [{ key: "id", label: "profile id", type: "string" }],
           after: function (ctx, data) {
@@ -1065,6 +1066,7 @@
           title: "④ 读取 R5 报告",
           op: "GET /api/plan/last/path-optimize",
           kind: "openapi",
+          hint: "点「运行此步」读白盒；期望 before/after 长度与折角。失败：③ 未跑则 last 为空。",
           defaults: {},
           fields: [],
         },
@@ -1082,6 +1084,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "先 load-profile；期望 ok。失败：未连 Planner。",
           defaults: { id: "elite_ec616" },
           fields: [{ key: "id", label: "profile id", type: "string" }],
         },
@@ -1090,6 +1093,7 @@
           title: "② 恢复双墙演示场景",
           op: "POST /api/scene/reload-builtin?persist=true",
           kind: "openapi",
+          hint: "点「运行此步」恢复内置双墙；期望场景与 Planner 演示一致。失败：persist 未开则刷新丢失。",
           defaults: {},
           fields: [],
         },
@@ -1128,6 +1132,7 @@
           title: "④ 读取对比摘要",
           op: "GET /api/plan/last/optimize-compare",
           kind: "openapi",
+          hint: "读上次 compare 摘要；期望见 baseline/r5/r5_r9 指标差。失败：③ 未成功则 404。",
           defaults: {},
           fields: [],
         },
@@ -1145,6 +1150,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "载入 elite_ec616 供 joint_convert 用 start/goal。失败：跳过则⑤⑥ 用默认关节。",
           defaults: { id: "elite_ec616" },
           fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616", "elite_cs66", "demo_6r"] }],
           after: function (ctx, data) {
@@ -1161,6 +1167,7 @@
           title: "② R8 动作清单",
           op: "GET /api/r8/actions",
           kind: "openapi",
+          hint: "只读列举 R8 action；期望 200 与列表。失败：服务端无 r8 模块。",
           defaults: {},
           fields: [],
         },
@@ -1178,6 +1185,7 @@
           title: "④ R8 recipes 清单",
           op: "GET /api/r8/recipes",
           kind: "openapi",
+          hint: "应含 smoke/headless_plan 等 id；无 ROS 也可 GET。失败：与 actions 同时 404→查 Planner。",
           defaults: {},
           fields: [],
         },
@@ -1208,6 +1216,7 @@
           title: "⑥ 路径 FK（两路点）",
           op: "POST /api/model/path_fk",
           kind: "openapi",
+          hint: "两点 FK 烟雾；期望 poses 数组。失败：path 非 rad×6 二维数组。",
           defaults: function (ctx) {
             return {
               path: [
@@ -1245,6 +1254,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "真规划前必载 elite_ec616；期望 profile ok。失败：未载则 sync 用演示关节。",
           defaults: { id: "elite_ec616" },
           fields: [{ key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] }],
           after: function (ctx, data) {
@@ -1270,6 +1280,7 @@
           title: "③ POST /api/r8/sync",
           op: "POST /api/r8/sync",
           kind: "openapi",
+          hint: "同步场景与起终点到 MoveIt；期望 ok。失败：无 ROS/move_group→本组合在此停。",
           defaults: function (ctx) {
             return {
               start: ctx.start_q || clone(EC616_R5_DEMO_START),
@@ -1289,6 +1300,7 @@
           title: "④ POST /api/r8/plan",
           op: "POST /api/r8/plan",
           kind: "openapi",
+          hint: "OMPL 规划；期望 success 与 path。失败：③ 未 sync 或 planning_time 过短。",
           defaults: function (ctx) {
             return {
               start: ctx.start_q || clone(EC616_R5_DEMO_START),
@@ -1308,6 +1320,7 @@
           title: "⑤ POST /api/r8/pull-path",
           op: "POST /api/r8/pull-path",
           kind: "openapi",
+          hint: "拉回关节 path 到 Planner；期望 waypoints。失败：④ 未规划成功。",
           defaults: {},
           fields: [],
         },
@@ -1347,6 +1360,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "点「运行此步」；期望 elite_ec616。失败：Planner 不可达。",
           defaults: { id: "elite_ec616" },
           fields: [
             { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
@@ -1365,6 +1379,7 @@
           title: "② 规划路径",
           op: "POST /api/plan/run",
           kind: "openapi",
+          hint: "store 可开；期望成功 path 供 export。失败：起终点碰撞→换 seed。",
           defaults: function (ctx) {
             return {
               start: ctx.start_q || clone(EC616_R5_DEMO_START),
@@ -1392,6 +1407,7 @@
           title: "③ 导出 EC 契约",
           op: "POST /api/execution/export",
           kind: "openapi",
+          hint: "导出 commands+nominal；期望 n_commands>0。失败：② 未 store/规划失败。",
           defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
           fields: [
             {
@@ -1512,6 +1528,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
+          hint: "G2 链起点；期望 profile ok。失败：Base URL 错误。",
           defaults: { id: "elite_ec616" },
           fields: [
             { key: "id", label: "构型 id", type: "select", options: ["elite_ec616"] },
@@ -1544,6 +1561,7 @@
           title: "③ 规划短路径",
           op: "POST /api/plan/run",
           kind: "openapi",
+          hint: "短段+store；期望 commands 原料。失败：与 G1 相同规划错误。",
           defaults: function (ctx) {
             return {
               start: ctx.start_q || clone(EC616_R5_DEMO_START),
@@ -1563,6 +1581,7 @@
           title: "④ 导出 EC 契约",
           op: "POST /api/execution/export",
           kind: "openapi",
+          hint: "供⑤ 注入用 commands；期望非空。失败：③ 无轨迹。",
           defaults: { adapter_id: "ec616_tt", max_commands: 20000 },
           fields: [
             {
@@ -3253,6 +3272,78 @@
       ],
     },
     {
+      id: "ec616_gplus_g8",
+      title: "G8 R8 深化同题对比",
+      paramsVersion: "2026-12-02-g8",
+      summary:
+        "离线：load → R8 status → G8 run 产出 local vs MoveIt KPI 表头。真 OMPL 同场景填表需 Linux ROS（见 ec616_r8_headless_plan）。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          hint: "点「运行此步」；期望 elite_ec616。失败：Planner 未连接。",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G8 请保持 elite_ec616",
+            },
+          ],
+        },
+        {
+          id: "r8_status",
+          title: "② R8 工作区状态",
+          op: "GET /api/r8/status",
+          kind: "openapi",
+          expectBodyOk: false,
+          hint: "只读；期望 JSON（move_group 可有可无）。无 ROS 仍可继续③。失败：整段 404→无 R8 路由。",
+          defaults: {},
+          fields: [],
+          after: function (ctx, data) {
+            ctx.r8_status = window.ArmClientRecipes.responseJson(data) || data;
+          },
+        },
+        {
+          id: "g8_run",
+          title: "③ G8 离线 KPI 骨架",
+          op: "POST /api/gplus/modules/{module_id}/run",
+          kind: "openapi",
+          pathParams: { module_id: "G8" },
+          expectBodyOk: true,
+          hint: "期望 report.kpi_skeleton 表头；真规划不在这步。失败：G8 未注册→升级 Planner。",
+          defaults: { params: {} },
+          fields: [],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g8_run = p;
+            var rep = (p && p.report) || {};
+            if (!rep.kpi_skeleton)
+              throw new Error(
+                "期望 report.kpi_skeleton；得到 " +
+                  (rep.r8_status ? "仅有 r8_status" : "?")
+              );
+          },
+        },
+        {
+          id: "g8_meta",
+          title: "④ 读 G8 模块说明",
+          op: "GET /api/gplus/modules/{module_id}",
+          kind: "openapi",
+          pathParams: { module_id: "G8" },
+          expectBodyOk: false,
+          hint: "核对 ui_hint；有 ROS 时再去 MoveIt/headless_plan 填 KPI 行。失败：404=无 G+。",
+          defaults: {},
+          fields: [],
+        },
+      ],
+    },
+    {
       id: "ec616_gplus_g9",
       title: "G9 TOPP 重赋时插件",
       paramsVersion: "2026-12-02-g9b",
@@ -3285,6 +3376,7 @@
           title: "② 应用空场景",
           op: "POST /api/scene/catalog/apply",
           kind: "openapi",
+          hint: "G9 用 empty 避免挡路；期望 apply ok。失败：scene_id 拼写错。",
           defaults: {
             scene_id: "empty",
             persist: true,
@@ -3485,6 +3577,111 @@
                 "期望 gate=RESTORED，得到 " + (rep.gate || "?") + " · " + (rep.ui_blurb || "")
               );
           },
+        },
+      ],
+    },
+    {
+      id: "ec616_gplus_g11",
+      title: "G11 动力学辨识（骨架）",
+      paramsVersion: "2026-12-02-g11",
+      summary:
+        "占位链：load → GET G11 meta → run-offline 干跑 → materials 说明。Commit B 将补 dry_run identify 与 measured 交卷。",
+      profileHint: "elite_ec616",
+      steps: [
+        {
+          id: "load",
+          title: "① 加载构型",
+          op: "POST /api/runtime/load-profile",
+          kind: "openapi",
+          hint: "与真辨识共用构型；期望 elite_ec616。失败：未连 Planner。",
+          defaults: { id: "elite_ec616" },
+          fields: [
+            {
+              key: "id",
+              label: "构型",
+              type: "select",
+              options: ["elite_ec616", "elite_cs66", "demo_6r"],
+              hint: "G11 骨架请保持 elite_ec616",
+            },
+          ],
+        },
+        {
+          id: "g11_meta",
+          title: "② G11 模块元数据",
+          op: "GET /api/gplus/modules/{module_id}",
+          kind: "openapi",
+          pathParams: { module_id: "G11" },
+          expectBodyOk: false,
+          hint: "期望 mode=deferred 或 summary 含占位/低 ROI。失败：404→Planner 过旧。",
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g11_meta = p;
+            var meta = (p && p.meta) || {};
+            var mode = String(meta.mode || "");
+            var pb = p.hw_playbook || {};
+            if (mode && mode !== "deferred" && !pb.deferred)
+              throw new Error("期望 G11 deferred 占位，得到 mode=" + mode);
+          },
+          defaults: {},
+          fields: [],
+        },
+        {
+          id: "g11_offline",
+          title: "③ G11 run-offline 干跑",
+          op: "POST /api/gplus/modules/{module_id}/run-offline",
+          kind: "openapi",
+          pathParams: { module_id: "G11" },
+          expectBodyOk: true,
+          hint: "dry_run identify 将在此扩展（Commit B）；当前期望 ok 与 warnings。失败：服务端未实现 run-offline。",
+          defaults: {
+            params: {
+              dry_run: true,
+              note: "client_teach_skeleton_v1",
+            },
+          },
+          fields: [
+            {
+              key: "params.dry_run",
+              label: "dry_run",
+              type: "boolean",
+              hint: "Commit B 前请保持 true",
+            },
+            {
+              key: "params.note",
+              label: "note",
+              type: "string",
+              hint: "示教标记，可不改",
+            },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g11_offline = p;
+            if (p && p.ok === false)
+              throw new Error((p && p.error) || "G11 run-offline 未 ok");
+          },
+        },
+        {
+          id: "g11_materials",
+          title: "④ 备料说明（占位）",
+          op: "POST /api/gplus/modules/{module_id}/analyze",
+          kind: "openapi",
+          pathParams: { module_id: "G11" },
+          expectBodyOk: false,
+          hint: "Commit B：填入 measured/轨迹做 identify；当前仅 JSON 占位，HTTP 失败可忽略。",
+          defaults: {
+            materials: {
+              note: "dry_run identify coming in Commit B",
+              ref: ["R7", "R10"],
+            },
+          },
+          fields: [
+            {
+              key: "materials",
+              label: "materials",
+              type: "json",
+              hint: "将来含 measured_q / excitation 轨迹",
+            },
+          ],
         },
       ],
     },
