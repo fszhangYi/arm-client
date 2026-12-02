@@ -3582,10 +3582,10 @@
     },
     {
       id: "ec616_gplus_g11",
-      title: "G11 动力学辨识（骨架）",
-      paramsVersion: "2026-12-02-g11",
+      title: "G11 动力学辨识",
+      paramsVersion: "2026-12-02-g11b",
       summary:
-        "占位链：load → GET G11 meta → run-offline 干跑 → materials 说明。Commit B 将补 dry_run identify 与 measured 交卷。",
+        "Client 干跑激励采数 → Planner identify → G11 analyze 交卷。默认 dry_run；真机取消 dry_run 并连接臂。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -3593,7 +3593,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
-          hint: "与真辨识共用构型；期望 elite_ec616。失败：未连 Planner。",
+          hint: "与辨识共用 elite_ec616。失败：Planner 未启动。",
           defaults: { id: "elite_ec616" },
           fields: [
             {
@@ -3601,87 +3601,133 @@
               label: "构型",
               type: "select",
               options: ["elite_ec616", "elite_cs66", "demo_6r"],
-              hint: "G11 骨架请保持 elite_ec616",
+              hint: "G11 请保持 elite_ec616",
             },
           ],
         },
         {
-          id: "g11_meta",
-          title: "② G11 模块元数据",
-          op: "GET /api/gplus/modules/{module_id}",
-          kind: "openapi",
-          pathParams: { module_id: "G11" },
-          expectBodyOk: false,
-          hint: "期望 mode=deferred 或 summary 含占位/低 ROI。失败：404→Planner 过旧。",
-          after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data) || data;
-            ctx.g11_meta = p;
-            var meta = (p && p.meta) || {};
-            var mode = String(meta.mode || "");
-            var pb = p.hw_playbook || {};
-            if (mode && mode !== "deferred" && !pb.deferred)
-              throw new Error("期望 G11 deferred 占位，得到 mode=" + mode);
-          },
-          defaults: {},
-          fields: [],
-        },
-        {
-          id: "g11_offline",
-          title: "③ G11 run-offline 干跑",
-          op: "POST /api/gplus/modules/{module_id}/run-offline",
-          kind: "openapi",
-          pathParams: { module_id: "G11" },
-          expectBodyOk: true,
-          hint: "dry_run identify 将在此扩展（Commit B）；当前期望 ok 与 warnings。失败：服务端未实现 run-offline。",
-          defaults: {
-            params: {
-              dry_run: true,
-              note: "client_teach_skeleton_v1",
-            },
+          id: "g11_record",
+          title: "② Client 采动力学样本",
+          kind: "local",
+          localPath: "/api/ec616/dynamics/record",
+          hint:
+            "默认 dry_run 正弦激励+已知 I,b,f。真机：顶栏真机执行+连接臂，取消 dry_run。",
+          defaults: function (ctx, opts) {
+            return {
+              dry_run: !opts.live,
+              duration_s: 0.64,
+              dt: 0.008,
+              include_gravity: true,
+              robot_ip: opts.robot_ip || null,
+            };
           },
           fields: [
             {
-              key: "params.dry_run",
+              key: "dry_run",
               label: "dry_run",
               type: "boolean",
-              hint: "Commit B 前请保持 true",
+              hint: "演示保持 true；真机辨识取消并连接",
             },
-            {
-              key: "params.note",
-              label: "note",
-              type: "string",
-              hint: "示教标记，可不改",
-            },
+            { key: "duration_s", label: "duration_s", type: "number" },
+            { key: "dt", label: "dt", type: "number" },
+            { key: "n_samples", label: "n_samples", type: "number" },
+            { key: "include_gravity", label: "include_gravity", type: "boolean" },
           ],
           after: function (ctx, data) {
-            var p = window.ArmClientRecipes.responseJson(data) || data;
-            ctx.g11_offline = p;
-            if (p && p.ok === false)
-              throw new Error((p && p.error) || "G11 run-offline 未 ok");
+            var p = data && data.result ? data.result : data;
+            if (p && p.response_json) p = p.response_json;
+            ctx.dynamics_record = p;
+            ctx.samples = (p && p.samples) || [];
+            ctx.tau_unit = (p && p.tau_unit) || "nm";
+            ctx.dynamics_source = (p && p.source) || "dry_run";
+            ctx.synthetic_truth = p && p.synthetic_truth;
+            if (!ctx.samples.length)
+              throw new Error((p && p.error) || "无 dynamics samples");
           },
         },
         {
-          id: "g11_materials",
-          title: "④ 备料说明（占位）",
+          id: "g11_identify",
+          title: "③ Planner 辨识",
+          op: "POST /api/model/dynamics/identify",
+          kind: "openapi",
+          expectBodyOk: false,
+          hint:
+            "带 ctx.samples 做 OLS；Planner 未升级时 HTTP 404 可忽略，④ 仍可用 dry_run。",
+          defaults: function (ctx) {
+            return {
+              samples: ctx.samples || [],
+              method: "ols",
+              tau_unit: ctx.tau_unit || "nm",
+              include_gravity: true,
+              persist: false,
+              dry_run: false,
+            };
+          },
+          fields: [
+            { key: "samples", label: "samples", type: "json" },
+            {
+              key: "method",
+              label: "method",
+              type: "select",
+              options: ["ols", "rls"],
+            },
+            {
+              key: "tau_unit",
+              label: "tau_unit",
+              type: "select",
+              options: ["nm", "permille"],
+            },
+            { key: "include_gravity", label: "include_gravity", type: "boolean" },
+            { key: "persist", label: "persist", type: "boolean" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            if (!p && data && data.result) {
+              p = data.result.response_json || data.result;
+            }
+            ctx.dynamics_identify = p || data;
+            if (p && p.params) ctx.dynamics_params = p.params;
+            if (p && p.residual_rms) ctx.dynamics_residual = p.residual_rms;
+          },
+        },
+        {
+          id: "g11_analyze",
+          title: "④ G11 交卷 analyze",
           op: "POST /api/gplus/modules/{module_id}/analyze",
           kind: "openapi",
           pathParams: { module_id: "G11" },
-          expectBodyOk: false,
-          hint: "Commit B：填入 measured/轨迹做 identify；当前仅 JSON 占位，HTTP 失败可忽略。",
-          defaults: {
-            materials: {
-              note: "dry_run identify coming in Commit B",
-              ref: ["R7", "R10"],
-            },
+          expectBodyOk: true,
+          hint:
+            "materials 含 samples；dry_run 源会带 synthetic_truth 对照。期望 gate PASS/WARN。",
+          defaults: function (ctx) {
+            return {
+              materials: {
+                samples: ctx.samples || [],
+                tau_unit: ctx.tau_unit || "nm",
+                method: "ols",
+                include_gravity: true,
+                dry_run: ctx.dynamics_source === "dry_run",
+                persist: true,
+                residual_nm_warn: 0.5,
+                residual_nm_fail: 2.0,
+              },
+            };
           },
           fields: [
-            {
-              key: "materials",
-              label: "materials",
-              type: "json",
-              hint: "将来含 measured_q / excitation 轨迹",
-            },
+            { key: "materials", label: "materials", type: "json" },
           ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || data;
+            ctx.g11_report = p;
+            var rep = (p && p.report) || {};
+            ctx.g11_gate = rep.gate;
+            if (rep.gate === "FAIL")
+              throw new Error(
+                "G11 gate=FAIL · " + (rep.ui_blurb || p.error || "")
+              );
+            if (rep.identification && rep.identification.params)
+              ctx.dynamics_params = rep.identification.params;
+          },
         },
       ],
     },
@@ -3828,6 +3874,24 @@
         typeof ctx.g5_materials_fail === "object"
       ) {
         merged.materials = clone(ctx.g5_materials_fail);
+      }
+    }
+    if (step.id === "g11_identify") {
+      if (ctx && Array.isArray(ctx.samples) && ctx.samples.length) {
+        merged.samples = clone(ctx.samples);
+      }
+      if (ctx && ctx.tau_unit) merged.tau_unit = ctx.tau_unit;
+    }
+    if (step.id === "g11_analyze") {
+      if (!merged.materials || typeof merged.materials !== "object") {
+        merged.materials = {};
+      }
+      if (ctx && Array.isArray(ctx.samples) && ctx.samples.length) {
+        merged.materials.samples = clone(ctx.samples);
+      }
+      if (ctx && ctx.tau_unit) merged.materials.tau_unit = ctx.tau_unit;
+      if (ctx && ctx.dynamics_source) {
+        merged.materials.dry_run = ctx.dynamics_source === "dry_run";
       }
     }
     return merged;

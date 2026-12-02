@@ -10,8 +10,9 @@ EC616 stack (NOT CS66):
 
 from __future__ import annotations
 
+import math
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 
 def machine_pos_ready(robot: Any, *, num_joints: int = 6) -> bool:
@@ -51,6 +52,87 @@ def stop_monitor(robot: Any, *, join_timeout_s: float = 2.0) -> None:
             th.join(timeout=max(0.05, float(join_timeout_s)))
     except Exception:  # noqa: BLE001
         pass
+
+
+def _floatn(values: Sequence[Any] | None, n: int) -> list[float | None]:
+    out: list[float | None] = []
+    if not values:
+        return [None] * n
+    for i in range(n):
+        if i >= len(values):
+            out.append(None)
+            continue
+        try:
+            x = float(values[i])
+            out.append(x if math.isfinite(x) else None)
+        except (TypeError, ValueError):
+            out.append(None)
+    return out
+
+
+def _first_attr(info: Any, *names: str) -> Any:
+    for name in names:
+        if info is None:
+            return None
+        val = getattr(info, name, None)
+        if val is not None:
+            return val
+    return None
+
+
+def read_monitor_snapshot(robot: Any, *, num_joints: int = 6) -> dict[str, Any]:
+    """Read q, qd, tau from ``elite.EC`` monitor_info (degrees / permille where noted)."""
+    info = getattr(robot, "monitor_info", None)
+    pos = _first_attr(info, "machinePos", "machine_pos", "joint_pos")
+    q_deg = _floatn(pos, num_joints)
+    q_rad = [
+        math.radians(x) if x is not None else None for x in q_deg  # type: ignore[arg-type]
+    ]
+
+    speed_raw = _first_attr(
+        info,
+        "joint_speed",
+        "jointSpeed",
+        "actual_joint_speeds",
+        "joint_speeds",
+        "motorSpeed",
+    )
+    qd_deg_s = _floatn(speed_raw, num_joints)
+    qd_rad_s: list[float | None] = [
+        math.radians(x) if x is not None else None for x in qd_deg_s  # type: ignore[arg-type]
+    ]
+
+    tau_unit = "nm"
+    tau_raw = _first_attr(
+        info,
+        "joint_torque",
+        "jointTorque",
+        "motorTorque",
+        "torque",
+        "jointTorques",
+    )
+    if tau_raw is None and info is not None:
+        tau_raw = getattr(info, "torque", None)
+
+    tau: list[float | None] = _floatn(tau_raw, num_joints)
+    if tau_raw is not None and info is not None:
+        # Elite monitor often exposes permille; Nm fields are usually smaller magnitude.
+        if getattr(info, "jointTorque", None) is not None or getattr(
+            info, "joint_torque", None
+        ) is not None:
+            tau_unit = "nm"
+        elif getattr(info, "torque", None) is not None:
+            tau_unit = "permille"
+
+    return {
+        "q_rad": q_rad,
+        "qd_rad_s": qd_rad_s,
+        "tau": tau,
+        "tau_unit": tau_unit,
+        "q_deg": q_deg,
+        "qd_deg_s": qd_deg_s,
+        "ts": time.time(),
+    }
 
 
 def open_ec_with_monitor(

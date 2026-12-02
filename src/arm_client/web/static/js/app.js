@@ -880,6 +880,81 @@
     );
   }
 
+  function isG11DynamicsPayload(payload) {
+    if (!payload || typeof payload !== "object") return false;
+    if (payload.module_id === "G11") return true;
+    var rep = payload.report;
+    if (rep && (rep.identification || rep.residual_rms || rep.params)) return true;
+    if (payload.params && payload.params.joints) return true;
+    if (payload.residual_rms && payload.residual_rms.per_joint) return true;
+    if (Array.isArray(payload.samples) && payload.samples.length && payload.source)
+      return true;
+    return false;
+  }
+
+  function visualizeG11Dynamics(payload, call) {
+    const rep = (payload && payload.report) || {};
+    const ident = rep.identification || payload;
+    const params = ident.params || payload.params || {};
+    const joints = Array.isArray(params.joints) ? params.joints : [];
+    const residual =
+      ident.residual_rms || rep.residual_rms || payload.residual_rms || {};
+    const gate = String(
+      rep.gate ||
+        (ident.ok === false ? "FAIL" : payload.ok === false ? "FAIL" : "")
+    );
+    const nSamples =
+      ident.n_samples || payload.n_samples || (payload.samples && payload.samples.length);
+    let html = "";
+    if (gate) {
+      html += `<div class="r1-verdict ${gate === "PASS" ? "ok" : gate === "WARN" ? "" : gate === "FAIL" ? "fail" : ""}">`;
+      html += `<div class="r1-verdict-title">G11 动力学 ${escapeHtml(gate || "—")}</div>`;
+      html += `<div class="r1-verdict-sub">${escapeHtml(
+        String(rep.ui_blurb || payload.error || ident.error || "")
+      )}</div></div>`;
+    }
+    const chips = [];
+    if (call) chips.push(chip(`${call.method || "POST"} G11`));
+    if (payload.source)
+      chips.push(chip(`source=${payload.source}`, payload.source === "dry_run" ? "" : "ok"));
+    if (ident.method || payload.method)
+      chips.push(chip(String(ident.method || payload.method).toUpperCase()));
+    if (nSamples != null) chips.push(chip(`n=${nSamples}`));
+    if (residual.overall != null)
+      chips.push(
+        chip(`RMS ${Number(residual.overall).toFixed(3)} Nm`),
+        residual.overall < 0.5 ? "ok" : ""
+      );
+    if (payload.tau_unit) chips.push(chip(`tau_unit=${payload.tau_unit}`));
+    html += `<div class="viz-chips">${chips.join("")}</div>`;
+    if (joints.length) {
+      html += tableFromArray(
+        joints.map(function (j) {
+          return {
+            j: j.joint,
+            I: j.I != null ? Number(j.I).toFixed(4) : "",
+            b: j.b != null ? Number(j.b).toFixed(4) : "",
+            f: j.f != null ? Number(j.f).toFixed(4) : "",
+            g_sin: j.g_sin != null ? Number(j.g_sin).toFixed(3) : "",
+            g_cos: j.g_cos != null ? Number(j.g_cos).toFixed(3) : "",
+          };
+        }),
+        "g11_joint_params"
+      );
+    }
+    if (Array.isArray(residual.per_joint) && residual.per_joint.length) {
+      html += `<div class="subhead">残差 RMS (Nm)</div><div class="viz-chips">${residual.per_joint
+        .map(function (r, i) {
+          return chip(`J${i}=${Number(r).toFixed(3)}`);
+        })
+        .join("")}</div>`;
+    }
+    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+      payload
+    )}</div></details>`;
+    return html;
+  }
+
   function isG5CalibPayload(payload) {
     return !!(
       payload &&
@@ -1678,6 +1753,7 @@
   }
 
   function visualizePayload(payload, call) {
+    if (isG11DynamicsPayload(payload)) return visualizeG11Dynamics(payload, call);
     if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
     if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
     if (isG9ToppPayload(payload)) return visualizeG9Topp(payload, call);

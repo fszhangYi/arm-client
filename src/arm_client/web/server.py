@@ -164,6 +164,27 @@ class Ec616G5PrepareBody(BaseModel):
     )
 
 
+class Ec616DynamicsRecordBody(BaseModel):
+    """G11: collect t/q/qd/qdd/tau on Client (dry_run sinusoid or live monitor)."""
+
+    dry_run: bool = Field(True, description="true=合成激励样本，无需真机")
+    duration_s: float = Field(1.0, gt=0.05, le=120.0)
+    dt: float = Field(0.008, gt=0.002, le=0.1)
+    n_samples: int | None = Field(
+        None, ge=12, le=20000, description="省略则按 duration_s/dt 推算"
+    )
+    robot_ip: str | None = Field(None, description="live 且侧栏未连接时填写")
+    include_gravity: bool = Field(True)
+    num_joints: int = Field(6, ge=1, le=12)
+    base_url: str = Field(default="http://127.0.0.1:7050")
+    timeout_s: float = Field(default=60.0, gt=1.0, le=600.0)
+    proxy_identify: bool = Field(
+        False,
+        description="true 时采数后 POST Planner /api/model/dynamics/identify",
+    )
+    identify_persist: bool = Field(False)
+
+
 class Ec616HilExportGateBody(BaseModel):
     """R4 white-box: call Planner export with tightened TT limits; expect 409."""
 
@@ -954,6 +975,50 @@ def create_app(
         )
         if not out.get("ok"):
             raise HTTPException(status_code=400, detail=out.get("error") or out)
+        return out
+
+    @app.post("/api/ec616/dynamics/record")
+    def ec616_dynamics_record(body: Ec616DynamicsRecordBody) -> dict[str, Any]:
+        """G11: dynamics samples from dry_run excitation or live EC monitor."""
+        from arm_client.ec616_dynamics import record_dynamics_samples
+        from arm_client.ec616_executor import Ec616ExecutorError
+
+        try:
+            out = record_dynamics_samples(
+                dry_run=bool(body.dry_run),
+                duration_s=body.duration_s,
+                dt=body.dt,
+                n_samples=body.n_samples,
+                robot_ip=body.robot_ip,
+                include_gravity=body.include_gravity,
+                num_joints=body.num_joints,
+            )
+        except Ec616ExecutorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+        if body.proxy_identify and out.get("samples"):
+            with ArmHttp(body.base_url, timeout_s=body.timeout_s) as http:
+                r = http.call(
+                    "POST",
+                    "/api/model/dynamics/identify",
+                    json_body={
+                        "samples": out["samples"],
+                        "method": "ols",
+                        "tau_unit": out.get("tau_unit") or "nm",
+                        "include_gravity": body.include_gravity,
+                        "persist": body.identify_persist,
+                        "dry_run": False,
+                    },
+                    expect={200, 404, 422, 502},
+                )
+                ident = r.response_json if isinstance(r.response_json, dict) else {}
+                out["identify"] = {
+                    "ok": r.ok,
+                    "status": r.status,
+                    "body": ident,
+                }
         return out
 
     @app.post("/api/ec616/g2/run-scenario")
