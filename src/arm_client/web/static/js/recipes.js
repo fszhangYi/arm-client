@@ -34,6 +34,81 @@
     "labyrinth",
   ];
 
+  // Keep in sync with arm_planner.dynamics.excitation._INTENSITY_PRESETS.
+  var G11_INTENSITY_LEVELS = ["weak", "medium", "strong", "max", "custom"];
+  var G11_INTENSITY_LABELS = {
+    weak: "弱",
+    medium: "中",
+    strong: "强（推荐）",
+    max: "最强",
+    custom: "自定义",
+  };
+  var G11_INTENSITY_TITLES = {
+    weak: "小行程慢扫+双频，首次摸底 / 近奇异时用",
+    medium: "紧凑行程实验室默认：双频 + 加长采样",
+    strong: "推荐辨识：小行程+抬高 ω/双频/时长，改善 I 可辨性",
+    max: "同级行程加长采样；可执行封顶（不再靠大摆幅）",
+    custom: "手动填写 amp/ω/v/a/duration；服务端不再用档位覆盖",
+  };
+  var G11_INTENSITY_PRESETS = {
+    weak: {
+      amplitude_rad: [0.1, 0.07, 0.07, 0.08, 0.06, 0.06],
+      omega_rad_s: [1.15, 1.05, 1.0, 1.25, 1.05, 1.4],
+      v_max: 0.18,
+      a_max: 0.28,
+      duration_s: 6.0,
+    },
+    medium: {
+      amplitude_rad: [0.14, 0.09, 0.09, 0.1, 0.08, 0.08],
+      omega_rad_s: [1.75, 1.65, 1.6, 1.9, 1.55, 2.05],
+      v_max: 0.42,
+      a_max: 0.75,
+      duration_s: 7.0,
+    },
+    strong: {
+      amplitude_rad: [0.17, 0.13, 0.13, 0.12, 0.09, 0.09],
+      omega_rad_s: [2.2, 2.1, 2.05, 2.35, 2.0, 2.5],
+      v_max: 0.55,
+      a_max: 1.15,
+      duration_s: 9.0,
+    },
+    max: {
+      amplitude_rad: [0.19, 0.12, 0.12, 0.13, 0.1, 0.1],
+      omega_rad_s: [2.4, 2.3, 2.25, 2.55, 2.2, 2.7],
+      v_max: 0.65,
+      a_max: 1.35,
+      duration_s: 10.0,
+    },
+  };
+
+  function applyG11Intensity(params, intensity) {
+    var key = String(intensity || "").trim().toLowerCase();
+    if (!params || typeof params !== "object") return params;
+    params.intensity = key || "custom";
+    if (!key || key === "custom") return params;
+    var preset = G11_INTENSITY_PRESETS[key];
+    if (!preset) return params;
+    params.amplitude_rad = clone(preset.amplitude_rad);
+    params.omega_rad_s = clone(preset.omega_rad_s);
+    params.v_max = preset.v_max;
+    params.a_max = preset.a_max;
+    params.duration_s = preset.duration_s;
+    return params;
+  }
+
+  // Desk clearance: raise TCP Z ≈80mm with tiny XY drift (FK-tuned on elite_ec616).
+  // Does not change amp/ω — ID excitation strength unchanged.
+  var G11_CENTER_LIFT_DQ = [0, -0.02, -0.14, 0, 0, 0];
+
+  function g11LiftCenter(q) {
+    var c = clone(q || EC616_START);
+    var i;
+    for (i = 0; i < 6; i++) {
+      c[i] = Number(c[i]) + (G11_CENTER_LIFT_DQ[i] || 0);
+    }
+    return c;
+  }
+
   function clone(v) {
     return JSON.parse(JSON.stringify(v));
   }
@@ -3668,9 +3743,9 @@
     {
       id: "ec616_gplus_g11",
       title: "G11 动力学辨识",
-      paramsVersion: "2026-12-02-g11b",
+      paramsVersion: "2026-12-03-g11-no-ar",
       summary:
-        "Client 干跑激励采数 → Planner identify → G11 analyze 交卷。默认 dry_run；真机取消 dry_run 并连接臂。",
+        "加载 → 弱→强激励档（小行程抬高 ω；中心默认抬高约 8cm 防碰桌）→ 导出 → pull 采 τ → identify → analyze。",
       profileHint: "elite_ec616",
       steps: [
         {
@@ -3678,7 +3753,7 @@
           title: "① 加载构型",
           op: "POST /api/runtime/load-profile",
           kind: "openapi",
-          hint: "与辨识共用 elite_ec616。失败：Planner 未启动。",
+          hint: "辨识落盘写入当前构型 dynamics.yaml。失败：Planner 未启动。",
           defaults: { id: "elite_ec616" },
           fields: [
             {
@@ -3689,60 +3764,330 @@
               hint: "G11 请保持 elite_ec616",
             },
           ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data);
+            var profile = (p && p.profile) || p || {};
+            if (Array.isArray(profile.start_q) && profile.start_q.length)
+              ctx.start_q = profile.start_q;
+            if (Array.isArray(profile.goal_q) && profile.goal_q.length)
+              ctx.goal_q = profile.goal_q;
+          },
         },
         {
-          id: "g11_record",
-          title: "② Client 采动力学样本",
-          kind: "local",
-          localPath: "/api/ec616/dynamics/record",
+          id: "g11_excitation",
+          title: "② 专用激励发生器",
+          op: "POST /api/model/dynamics/excitation",
+          kind: "openapi",
+          expectBodyOk: true,
           hint:
-            "默认 dry_run 正弦激励+已知 I,b,f。真机：顶栏真机执行+连接臂，取消 dry_run。",
-          defaults: function (ctx, opts) {
-            return {
-              dry_run: !opts.live,
-              duration_s: 0.64,
-              dt: 0.008,
-              include_gravity: true,
-              robot_ip: opts.robot_ip || null,
+            "无接近/回程：center=当前角即起点；时长微调使终点贴近起点。强度档只改 amp/ω/v/a。",
+          defaults: function (ctx) {
+            var base = ctx.start_q || clone(EC616_START);
+            var body = {
+              center_q: clone(base),
+              approach_from: clone(base),
+              intensity: "strong",
+              duration_s: 6.0,
+              dt: 0.02,
+              amplitude_rad: clone(G11_INTENSITY_PRESETS.strong.amplitude_rad),
+              omega_rad_s: clone(G11_INTENSITY_PRESETS.strong.omega_rad_s),
+              phase_rad: [0, 0, 0, 0, 0, 0],
+              v_max: G11_INTENSITY_PRESETS.strong.v_max,
+              a_max: G11_INTENSITY_PRESETS.strong.a_max,
+              limit_margin_deg: 5.0,
+              include_approach: false,
+              approach_duration_s: 1.5,
+              include_return: false,
+              return_duration_s: 1.5,
+              require_collision_ok: true,
+              store: true,
             };
+            return applyG11Intensity(body, body.intensity);
+          },
+          fields: [
+            {
+              key: "intensity",
+              label: "激励强度",
+              type: "select",
+              options: G11_INTENSITY_LEVELS.slice(),
+              optionLabels: G11_INTENSITY_LABELS,
+              optionTitles: G11_INTENSITY_TITLES,
+              title: "从弱到强选择；非「自定义」时服务端按档位覆盖 amp/ω/v/a/duration",
+              hint: "推荐「强」；辨识仍弱再升「最强」。自定义可手改下方参数。",
+            },
+            {
+              key: "center_q",
+              label: "激励中心 center_q (rad×6)",
+              type: "json",
+              syncJoints: true,
+              hint: "同步为当前关节角：无接近段时即激励起点与振荡中心",
+            },
+            {
+              key: "approach_from",
+              label: "接近起点 approach_from (rad×6)",
+              type: "json",
+              syncJoints: true,
+              hint: "仅 include_approach=true 时生效；默认关闭接近段",
+            },
+            {
+              key: "duration_s",
+              label: "激励时长 duration_s",
+              type: "number",
+              hint: "档位会覆盖；选「自定义」后可手改",
+            },
+            { key: "dt", label: "dt (s)", type: "number" },
+            {
+              key: "amplitude_rad",
+              label: "amplitude_rad (rad×6)",
+              type: "json",
+              hint: "档位回填；超限会自动收缩，②跑完后写回实际值",
+            },
+            {
+              key: "omega_rad_s",
+              label: "omega_rad_s (rad/s×6)",
+              type: "json",
+              hint: "档位回填；超 v/a 自动降频，②跑完后写回实际值",
+            },
+            {
+              key: "phase_rad",
+              label: "phase_rad (rad×6)",
+              type: "json",
+              hint: "无接近时服务端会置 0/π 使 q(0)=center",
+            },
+            {
+              key: "v_max",
+              label: "v_max (rad/s)",
+              type: "number",
+              hint: "档位覆盖；自定义时可手改",
+            },
+            {
+              key: "a_max",
+              label: "a_max (rad/s²)",
+              type: "number",
+              hint: "档位覆盖；自定义时可手改",
+            },
+            {
+              key: "limit_margin_deg",
+              label: "limit_margin_deg",
+              type: "number",
+              hint: "关节限位内缩 (°)",
+            },
+            {
+              key: "include_approach",
+              label: "include_approach",
+              type: "boolean",
+              hint: "默认 false；当前位置即起点",
+            },
+            {
+              key: "approach_duration_s",
+              label: "approach_duration_s",
+              type: "number",
+            },
+            {
+              key: "include_return",
+              label: "include_return",
+              type: "boolean",
+              hint: "默认 false；靠时长微调使终点≈起点，无需回程裁剪",
+            },
+            {
+              key: "return_duration_s",
+              label: "return_duration_s",
+              type: "number",
+            },
+            {
+              key: "require_collision_ok",
+              label: "require_collision_ok",
+              type: "boolean",
+              hint: "碰撞复核失败则拒绝发布轨迹",
+            },
+            { key: "store", label: "store（供 export）", type: "boolean" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.excitation = p;
+            if (Array.isArray(p.start_q)) ctx.start_q = p.start_q;
+            else if (Array.isArray(p.center_q)) ctx.start_q = p.center_q;
+            if (Array.isArray(p.end_q)) ctx.goal_q = p.end_q;
+            if (!p.ok && p.ok !== undefined)
+              throw new Error(p.error || p.message || "激励生成失败");
+            if (p.collision_verify && p.collision_verify.ok === false)
+              throw new Error("激励轨迹碰撞复核未通过");
+            // Echo applied defaults (post nudge/clamp/cap) back into step form store.
+            ctx._g11_excitation_echo = {
+              intensity: p.intensity || p.intensity_key,
+              center_q: p.center_q,
+              amplitude_rad: p.amplitude_rad,
+              omega_rad_s: p.omega_rad_s,
+              phase_rad: p.phase_rad,
+              duration_s: p.duration_s,
+              v_max: p.v_max,
+              a_max: p.a_max,
+              dt: p.dt,
+            };
+            var sw =
+              (p.safety && p.safety.warnings) ||
+              p.warnings ||
+              (p.trajectory && p.trajectory.warnings) ||
+              [];
+            if (sw && sw.length) {
+              ctx._g11_excitation_safety = sw;
+              console.info("[G11] excitation safety:", sw.join(" | "));
+            }
+          },
+        },
+        {
+          id: "export",
+          title: "③ 导出 EC 方言",
+          op: "POST /api/execution/export",
+          kind: "openapi",
+          hint: "翻译②的激励 TimedTrajectory → ec616_tt；max_delta 再限单步跳变。",
+          defaults: {
+            adapter_id: "ec616_tt",
+            max_commands: 20000,
+            require_executable: false,
+            max_delta_deg: 2.0,
+          },
+          fields: [
+            {
+              key: "adapter_id",
+              label: "adapter_id",
+              type: "select",
+              options: ["ec616_tt", "cs66_servoj", "cs66_trajectory"],
+            },
+            { key: "max_commands", label: "max_commands", type: "number" },
+            { key: "tt_t", label: "tt_t (s，可选)", type: "number" },
+            {
+              key: "max_delta_deg",
+              label: "max_delta_deg",
+              type: "number",
+              hint: "单步最大 |Δq| (°)；安全硬限之一",
+            },
+            { key: "require_executable", label: "require_executable", type: "boolean" },
+          ],
+          after: function (ctx, data) {
+            var p = window.ArmClientRecipes.responseJson(data) || {};
+            ctx.commands = p.commands || [];
+            ctx.nominal = p.nominal || [];
+            ctx.export = p;
+            if (!ctx.commands.length)
+              throw new Error("export 无 commands；请先成功跑②激励且 store=true");
+          },
+        },
+        {
+          id: "g11_pull",
+          title: "④ 执行并采集样本",
+          kind: "local",
+          localPath: "/api/ec616/pull-run",
+          hint:
+            "执行③的 TT；sample_dynamics 旁路采 τ。真机：连接+Arm，取消 dry_run；R2 soft-limit/跟踪/急停仍生效。",
+          defaults: function (ctx, opts) {
+            var body = {
+              base_url: opts.base_url,
+              timeout_s: opts.timeout_s,
+              dry_run: !opts.live,
+              analyze: false,
+              sample_dynamics: true,
+              dynamics_include_gravity: true,
+              adapter_id: "ec616_tt",
+              e_max_deg: 8,
+              fault_debounce: 8,
+              monitor_stale_s: 0.5,
+              tt_overrun_s: 2.0,
+              tt_lead_samples: 6,
+              commands: ctx.commands || null,
+            };
+            if (opts.robot_ip) body.robot_ip = opts.robot_ip;
+            return body;
           },
           fields: [
             {
               key: "dry_run",
-              label: "dry_run",
+              label: "dry_run（勾选=仿真不写真机）",
               type: "boolean",
-              hint: "演示保持 true；真机辨识取消并连接",
+              hint: "真机请取消勾选，或勾选顶栏「真机执行」",
             },
-            { key: "duration_s", label: "duration_s", type: "number" },
-            { key: "dt", label: "dt", type: "number" },
-            { key: "n_samples", label: "n_samples", type: "number" },
-            { key: "include_gravity", label: "include_gravity", type: "boolean" },
+            {
+              key: "sample_dynamics",
+              label: "sample_dynamics（执行中采 τ）",
+              type: "boolean",
+              hint: "G11 必须 true；旁路读 monitor，不改 TT",
+            },
+            {
+              key: "dynamics_include_gravity",
+              label: "dynamics_include_gravity",
+              type: "boolean",
+              hint: "dry_run 合成 τ；单频正弦请 false（与 sin/cos(q) 共线会吞掉 I）",
+            },
+            {
+              key: "analyze",
+              label: "analyze（跟踪评分，建议 false）",
+              type: "boolean",
+              hint: "G11 关注动力学 samples；跟踪分析留给 R1/G1",
+            },
+            { key: "adapter_id", label: "adapter_id", type: "string" },
+            {
+              key: "robot_ip",
+              label: "robot_ip（可空=用侧栏已连接 IP）",
+              type: "string",
+            },
+            { key: "e_max_deg", label: "e_max_deg", type: "number" },
+            { key: "fault_debounce", label: "fault_debounce", type: "number" },
+            { key: "monitor_stale_s", label: "monitor_stale_s", type: "number" },
+            {
+              key: "tt_overrun_s",
+              label: "tt_overrun_s（落后容差秒）",
+              type: "number",
+            },
+            {
+              key: "tt_lead_samples",
+              label: "tt_lead_samples（缓冲超前点数）",
+              type: "number",
+            },
+            { key: "timeout_s", label: "timeout_s", type: "number" },
+            { key: "commands", label: "commands（可 Raw 编辑）", type: "json" },
           ],
           after: function (ctx, data) {
             var p = data && data.result ? data.result : data;
             if (p && p.response_json) p = p.response_json;
-            ctx.dynamics_record = p;
-            ctx.samples = (p && p.samples) || [];
-            ctx.tau_unit = (p && p.tau_unit) || "nm";
-            ctx.dynamics_source = (p && p.source) || "dry_run";
-            ctx.synthetic_truth = p && p.synthetic_truth;
+            var ex = (p && p.execution) || p || {};
+            var dyn =
+              (p && p.dynamics) ||
+              (ex && ex.dynamics) ||
+              null;
+            ctx.pull = p;
+            ctx.measured = ex.measured || [];
+            ctx.stop_reason = ex.stop_reason || (p && p.stop_reason);
+            ctx.dynamics_record = dyn;
+            ctx.samples = (dyn && dyn.samples) || [];
+            // Prefer corrected unit from pack_dynamics (integer stairs → permille).
+            ctx.tau_unit = (dyn && dyn.tau_unit) || "nm";
+            ctx.tau_unit_declared =
+              (dyn && dyn.tau_unit_declared) || ctx.tau_unit;
+            ctx.dynamics_source =
+              (dyn && dyn.source) ||
+              (ex && ex.dry_run ? "dry_run" : "live") ||
+              "dry_run";
+            ctx.synthetic_truth = dyn && dyn.synthetic_truth;
             if (!ctx.samples.length)
-              throw new Error((p && p.error) || "无 dynamics samples");
+              throw new Error(
+                (dyn && (dyn.error || (dyn.warnings && dyn.warnings[0]))) ||
+                  "pull 未采到 dynamics samples；请确认 sample_dynamics=true"
+              );
           },
         },
         {
           id: "g11_identify",
-          title: "③ Planner 辨识",
+          title: "⑤ 本地辨识 identify",
           op: "POST /api/model/dynamics/identify",
           kind: "openapi",
-          expectBodyOk: false,
+          expectBodyOk: true,
           hint:
-            "带 ctx.samples 做 OLS；Planner 未升级时 HTTP 404 可忽略，④ 仍可用 dry_run。",
+            "用④的 samples 试算 OLS/RLS；tau_unit 跟④校正结果（常见 permille）。单频+重力共线时自动回退/钳位。默认不落盘。",
           defaults: function (ctx) {
             return {
               samples: ctx.samples || [],
               method: "ols",
-              tau_unit: ctx.tau_unit || "nm",
+              tau_unit: ctx.tau_unit || "permille",
               include_gravity: true,
               persist: false,
               dry_run: false,
@@ -3752,17 +4097,31 @@
             { key: "samples", label: "samples", type: "json" },
             {
               key: "method",
-              label: "method",
+              label: "辨识算法 method",
               type: "select",
               options: ["ols", "rls"],
+              title:
+                "OLS：整批最小二乘，离线批数据首选。RLS：递推最小二乘（带遗忘因子），适合流式/时变，批数据上结果接近 OLS。",
+              hint: "悬停选项可看 OLS / RLS 简介；默认 ols。",
+              optionTitles: {
+                ols:
+                  "OLS（Ordinary Least Squares）：对全部采样一次求解 min‖Xβ−τ‖²。批处理、实现简单，适合离线辨识；对噪声敏感度取决于激励是否充分。",
+                rls:
+                  "RLS（Recursive Least Squares）：逐样本更新参数，可选遗忘因子跟踪缓变。适合在线/流式；本实现为批上递推，静态数据结果与 OLS 接近。",
+              },
             },
             {
               key: "tau_unit",
-              label: "tau_unit",
+              label: "tau_unit（跟④；整数台阶多为 permille）",
               type: "select",
-              options: ["nm", "permille"],
+              options: ["permille", "nm"],
             },
-            { key: "include_gravity", label: "include_gravity", type: "boolean" },
+            {
+              key: "include_gravity",
+              label: "include_gravity",
+              type: "boolean",
+              hint: "单频正弦默认关；开时若与 qdd 共线会自动回退",
+            },
             { key: "persist", label: "persist", type: "boolean" },
           ],
           after: function (ctx, data) {
@@ -3773,23 +4132,39 @@
             ctx.dynamics_identify = p || data;
             if (p && p.params) ctx.dynamics_params = p.params;
             if (p && p.residual_rms) ctx.dynamics_residual = p.residual_rms;
+            var meth =
+              (p && p.method) ||
+              (data &&
+                data.result &&
+                data.result.call &&
+                data.result.call.request_json &&
+                data.result.call.request_json.method);
+            if (meth) ctx.dynamics_method = meth;
+            if (p && p.ok === false) {
+              var msg =
+                p.message ||
+                (p.failure_detail && p.failure_detail.message) ||
+                p.error ||
+                "⑤ 辨识质量门禁未通过";
+              throw new Error("⑤ 本地辨识失败 · " + msg);
+            }
           },
         },
         {
           id: "g11_analyze",
-          title: "④ G11 交卷 analyze",
+          title: "⑥ G11 交卷 analyze",
           op: "POST /api/gplus/modules/{module_id}/analyze",
           kind: "openapi",
           pathParams: { module_id: "G11" },
           expectBodyOk: true,
           hint:
-            "materials 含 samples；dry_run 源会带 synthetic_truth 对照。期望 gate PASS/WARN。",
+            "正式交卷：materials.samples 来自④；重跑辨识+gate；默认 persist。method 建议与⑤一致。",
           defaults: function (ctx) {
             return {
               materials: {
                 samples: ctx.samples || [],
-                tau_unit: ctx.tau_unit || "nm",
-                method: "ols",
+                tau_unit: ctx.tau_unit || "permille",
+                method: ctx.dynamics_method || "ols",
                 include_gravity: true,
                 dry_run: ctx.dynamics_source === "dry_run",
                 persist: true,
@@ -3799,6 +4174,21 @@
             };
           },
           fields: [
+            {
+              key: "materials.method",
+              label: "辨识算法 method",
+              type: "select",
+              options: ["ols", "rls"],
+              title:
+                "OLS：整批最小二乘，离线批数据首选。RLS：递推最小二乘（带遗忘因子），适合流式/时变，批数据上结果接近 OLS。",
+              hint: "悬停选项查看 OLS / RLS 说明。",
+              optionTitles: {
+                ols:
+                  "OLS（Ordinary Least Squares）：对全部采样一次求解 min‖Xβ−τ‖²。批处理、实现简单，适合离线辨识。",
+                rls:
+                  "RLS（Recursive Least Squares）：逐样本更新参数，可选遗忘因子跟踪缓变；静态批数据上接近 OLS。",
+              },
+            },
             { key: "materials", label: "materials", type: "json" },
           ],
           after: function (ctx, data) {
@@ -3806,10 +4196,23 @@
             ctx.g11_report = p;
             var rep = (p && p.report) || {};
             ctx.g11_gate = rep.gate;
-            if (rep.gate === "FAIL")
+            if (rep.gate === "FAIL" || (p && p.ok === false)) {
+              var msg =
+                (p && p.error) ||
+                rep.ui_blurb ||
+                (rep.failure_detail && rep.failure_detail.message) ||
+                "⑥ 交卷质量门禁未通过";
+              var joints = Array.isArray(rep.gate_joint_details)
+                ? rep.gate_joint_details.join(" | ")
+                : "";
               throw new Error(
-                "G11 gate=FAIL · " + (rep.ui_blurb || p.error || "")
+                "⑥ G11 交卷失败 · gate=" +
+                  (rep.gate || "?") +
+                  " · " +
+                  msg +
+                  (joints ? " · " + joints : "")
               );
+            }
             if (rep.identification && rep.identification.params)
               ctx.dynamics_params = rep.identification.params;
           },
@@ -3884,11 +4287,18 @@
     // is new but the passed step's stored body still holds the old stream →
     // live@newStart vs traj@oldStart trips MAX_DELTA even when plan start was synced.
     var path = String(step.localPath || "");
-    if (path.indexOf("/api/ec616/pull-run") >= 0 || step.id === "pull") {
+    if (
+      path.indexOf("/api/ec616/pull-run") >= 0 ||
+      step.id === "pull" ||
+      step.id === "g11_pull"
+    ) {
       if (ctx && Array.isArray(ctx.commands) && ctx.commands.length) {
         merged.commands = ctx.commands;
       } else {
         merged.commands = null;
+      }
+      if (step.id === "g11_pull" && merged.sample_dynamics == null) {
+        merged.sample_dynamics = true;
       }
     }
     if (
@@ -3992,5 +4402,9 @@
     setByPath: setByPath,
     getByPath: getByPath,
     clone: clone,
+    G11_INTENSITY_LEVELS: G11_INTENSITY_LEVELS,
+    G11_INTENSITY_LABELS: G11_INTENSITY_LABELS,
+    G11_INTENSITY_PRESETS: G11_INTENSITY_PRESETS,
+    applyG11Intensity: applyG11Intensity,
   };
 })(window);

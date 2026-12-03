@@ -132,6 +132,14 @@ class Ec616PullBody(BaseModel):
         le=50,
         description="透传缓冲超前点数（×tt_t）；过小易欠载抖动，过大易塞满缓冲",
     )
+    sample_dynamics: bool = Field(
+        False,
+        description="G11：执行中旁路采 q/qd/τ，构造 dynamics.samples（不改 TT 指令）",
+    )
+    dynamics_include_gravity: bool = Field(
+        True,
+        description="sample_dynamics 且 dry_run 时，合成 τ 是否含重力项",
+    )
 
 
 class Ec616HilMutateBody(BaseModel):
@@ -188,13 +196,29 @@ class Ec616G5PrepareBody(BaseModel):
 
 
 class Ec616DynamicsRecordBody(BaseModel):
-    """G11: collect t/q/qd/qdd/tau on Client (dry_run sinusoid or live monitor)."""
+    """G11: white-box start→goal joint motion while sampling τ (or dry_run)."""
 
     dry_run: bool = Field(True, description="true=合成激励样本，无需真机")
-    duration_s: float = Field(1.0, gt=0.05, le=120.0)
-    dt: float = Field(0.008, gt=0.002, le=0.1)
+    duration_s: float = Field(2.0, gt=0.05, le=120.0, description="start→goal 运动时长")
+    dt: float = Field(0.008, gt=0.002, le=0.1, description="命令/采样周期 s")
     n_samples: int | None = Field(
-        None, ge=12, le=20000, description="省略则按 duration_s/dt 推算"
+        None,
+        ge=12,
+        le=20000,
+        description="仅无起终点的正弦 dry_run 使用；有起终点时由 duration/dt 决定",
+    )
+    q_start: list[float] | None = Field(
+        None, description="起点关节角 rad（真机必填；白盒插值起点）"
+    )
+    q_goal: list[float] | None = Field(
+        None, description="终点关节角 rad（真机必填；白盒插值终点）"
+    )
+    goto_start_first: bool = Field(
+        True,
+        description="当前位姿离起点较远时，先显式走到起点再跑 start→goal",
+    )
+    near_start_deg: float = Field(
+        3.0, gt=0.05, le=45.0, description="判定「已在起点」的最大关节偏差 (°)"
     )
     robot_ip: str | None = Field(None, description="live 且侧栏未连接时填写")
     include_gravity: bool = Field(True)
@@ -1106,6 +1130,8 @@ def create_app(
                         tt_overrun_s=body.tt_overrun_s,
                         tt_lead_samples=float(body.tt_lead_samples),
                         executor=reuse,
+                        sample_dynamics=bool(body.sample_dynamics),
+                        dynamics_include_gravity=bool(body.dynamics_include_gravity),
                     )
                 except Ec616ExecutorError as exc:
                     raise HTTPException(
@@ -1145,9 +1171,11 @@ def create_app(
                         },
                     )
                     report = an.response_json if an.ok else {"ok": False, "detail": an.response_json}
+                dynamics = result.get("dynamics") if isinstance(result, dict) else None
                 return {
                     "ok": bool(result.get("ok")),
                     "execution": result,
+                    "dynamics": dynamics,
                     "export": {
                         "adapter_id": (export_payload or {}).get("adapter_id") or body.adapter_id,
                         "n_commands": len(commands),
@@ -1257,6 +1285,10 @@ def create_app(
                 robot_ip=body.robot_ip,
                 include_gravity=body.include_gravity,
                 num_joints=body.num_joints,
+                q_start=body.q_start,
+                q_goal=body.q_goal,
+                goto_start_first=bool(body.goto_start_first),
+                near_start_deg=float(body.near_start_deg),
             )
         except Ec616ExecutorError as exc:
             raise HTTPException(
@@ -1464,6 +1496,18 @@ def create_app(
 
         try:
             return get_robot_monitor().joints()
+        except RobotMonitorError as exc:
+            raise HTTPException(
+                status_code=400, detail={"code": exc.code, "message": exc.message}
+            ) from exc
+
+    @app.get("/api/robot/torque-probe")
+    def robot_torque_probe() -> dict[str, Any]:
+        """Probe monitor_info for jointTorque/torque (G11 preflight)."""
+        from arm_client.robot_monitor import RobotMonitorError, get_robot_monitor
+
+        try:
+            return get_robot_monitor().probe_torque()
         except RobotMonitorError as exc:
             raise HTTPException(
                 status_code=400, detail={"code": exc.code, "message": exc.message}

@@ -770,9 +770,26 @@ input, select {
   resize: vertical;
   min-height: 140px;
 }
-.result-tabs {
+.result-tabs,
+.req-tabs.json-tab-row,
+.recipe-param-tabs {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
+}
+.json-tab-row .json-copy-btn,
+.recipe-param-tabs .json-copy-btn {
+  margin-left: auto;
+}
+.json-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+}
+.json-summary-row .json-copy-btn {
   flex: 0 0 auto;
 }
 .result-tabs .tab {

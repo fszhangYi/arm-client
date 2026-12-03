@@ -1530,8 +1530,11 @@
 
     if (frames.length) {
       applyFrame(frames[0]);
-      if (data.urdf) loadUrdf(data.urdf);
-      else {
+      // Keep loaded URDF when caller omits `urdf` (dialect overlay); only
+      // explicit null/"" clears mesh and falls back to stick figure.
+      if (data && data.urdf) {
+        loadUrdf(data.urdf);
+      } else if (data && (data.urdf === null || data.urdf === "")) {
         stickGroup.visible = true;
         clearUrdf();
         pendingUrdf = null;

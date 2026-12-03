@@ -140,10 +140,10 @@
     },
     {
       id: "recipe_gplus_g11",
-      title: "G11 动力学辨识（骨架）",
+      title: "G11 动力学辨识",
       badge: "G+",
-      minutes: 2,
-      summary: "deferred 占位；Commit B 补 dry_run identify。",
+      minutes: 4,
+      summary: "加载→激励发生器→导出→pull 采 τ→identify→analyze。",
     },
   ];
 
@@ -629,7 +629,7 @@
       return gplusRecipeTour(
         "ec616_gplus_g11",
         "选中 G11 动力学辨识",
-        "点哪里：ec616_gplus_g11。期望：dry_run 录数→identify→analyze。失败：真机需另开 dry_run=false。"
+        "点哪里：ec616_gplus_g11。期望：激励→export→pull 采 τ→identify→analyze。失败：真机需同步 approach_from+Arm。"
       );
     }
 

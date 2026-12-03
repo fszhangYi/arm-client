@@ -289,6 +289,33 @@ class RobotMonitor:
         self._connected = False
         return {"ok": True, "connected": False, "was_connected": was}
 
+    def probe_torque(self, *, num_joints: int = 6) -> dict[str, Any]:
+        """Check whether monitor exposes jointTorque/torque for G11."""
+        with self._lock:
+            if self._estop:
+                raise RobotMonitorError(ESTOP.lower(), "软件急停已锁存，请先「清急停」再连接")
+            if not self._connected or self._executor is None:
+                raise RobotMonitorError("not_connected", "机械臂未连接，请先点「连接」")
+            robot = getattr(self._executor, "_robot", None)
+            if robot is None:
+                raise RobotMonitorError("not_connected", "无 elite.EC 实例（dry_run 或未打开）")
+            try:
+                from arm_client.elite_monitor import monitor_thread_alive, probe_torque_fields
+
+                if not monitor_thread_alive(robot):
+                    raise RobotMonitorError(
+                        FB_LOST.lower(),
+                        "8056 监视线程已停，请断开后重新连接",
+                    )
+                out = probe_torque_fields(robot, num_joints=num_joints)
+                out["connected"] = True
+                out["robot_ip"] = self._robot_ip
+                return out
+            except RobotMonitorError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise RobotMonitorError("probe_failed", str(exc)) from exc
+
     def joints(self) -> dict[str, Any]:
         with self._lock:
             if self._estop:

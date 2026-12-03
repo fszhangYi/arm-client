@@ -489,6 +489,8 @@ def run_ec616_pull_commands(
     tt_overrun_s: Optional[float] = None,
     tt_lead_samples: float = 6.0,
     executor: Optional[Ec616TtExecutor] = None,
+    sample_dynamics: bool = False,
+    dynamics_include_gravity: bool = True,
 ) -> dict[str, Any]:
     """Execute exported EC dialect commands; return measured frames for analyze.
 
@@ -500,6 +502,11 @@ def run_ec616_pull_commands(
       tt_overrun_s — abort if wall clock lags planned t by more than this
         (default max(2.0, 250·tt_t)); prevents burst-dump to goal
       tt_lead_samples — keep this many TT cycles ahead in the servo buffer
+
+    G11:
+      sample_dynamics — while streaming, also collect {q,qd,τ} for identify
+        (passive monitor read; does not change TT commands)
+      dynamics_include_gravity — dry_run 合成 τ 时是否含 g_sin/g_cos
 
     Pass ``executor`` to reuse an already-open RobotMonitor session (Elite often
     rejects a second EC connection). Borrowed executors are not closed.
@@ -616,6 +623,9 @@ def run_ec616_pull_commands(
             safety=safety,
         )
     measured: list[dict[str, Any]] = []
+    dynamics_rows: list[dict[str, Any]] = []
+    dynamics_tau_unit = "nm"
+    want_dyn = bool(sample_dynamics)
     faults: list[str] = []
     t0 = time.perf_counter()
     sample_dt = 1.0 / max(1.0, float(sample_hz))
@@ -644,7 +654,7 @@ def run_ec616_pull_commands(
             return
 
     def _sample(t_nom: float, q_cmd: Optional[Sequence[float]] = None) -> None:
-        nonlocal next_sample, stop_reason
+        nonlocal next_sample, stop_reason, dynamics_tau_unit
         now = time.perf_counter() - t0
         if now + 1e-9 < next_sample:
             return
@@ -671,6 +681,37 @@ def run_ec616_pull_commands(
             "q_rad": [round(x, 6) for x in q],
         }
         measured.append(frame)
+        if want_dyn:
+            dyn: dict[str, Any] = {
+                "t": float(frame["t"]),
+                "q": [float(x) for x in q],
+                "q_cmd": (
+                    [float(x) for x in q_cmd] if q_cmd is not None else None
+                ),
+                "qd": None,
+                "tau": None,
+            }
+            if not dry_run and getattr(ex, "_robot", None) is not None:
+                try:
+                    from arm_client.elite_monitor import read_monitor_snapshot
+
+                    snap = read_monitor_snapshot(ex._robot, num_joints=len(q))  # noqa: SLF001
+                    dynamics_tau_unit = str(snap.get("tau_unit") or dynamics_tau_unit)
+                    qd_raw = snap.get("qd_rad_s") or []
+                    if any(x is not None for x in qd_raw):
+                        dyn["qd"] = [
+                            float(x) if x is not None else 0.0
+                            for x in qd_raw[: len(q)]
+                        ]
+                    tau_raw = snap.get("tau") or []
+                    if any(x is not None for x in tau_raw):
+                        dyn["tau"] = [
+                            float(x) if x is not None else 0.0
+                            for x in tau_raw[: len(q)]
+                        ]
+                except Exception:  # noqa: BLE001
+                    pass
+            dynamics_rows.append(dyn)
         next_sample = now + sample_dt
         if q_cmd is not None:
             try:
@@ -885,6 +926,27 @@ def run_ec616_pull_commands(
                 pass
 
     ok = stop_reason == "DONE" and not faults
+    dynamics: Optional[dict[str, Any]] = None
+    if want_dyn:
+        try:
+            from arm_client.ec616_dynamics import pack_dynamics_from_pull_rows
+
+            dynamics = pack_dynamics_from_pull_rows(
+                dynamics_rows,
+                dry_run=dry_run,
+                dt=sample_dt,
+                include_gravity=bool(dynamics_include_gravity),
+                tau_unit=dynamics_tau_unit,
+                excitation="ec616_tt_pull",
+            )
+        except Exception as exc:  # noqa: BLE001
+            dynamics = {
+                "ok": False,
+                "samples": [],
+                "n_samples": 0,
+                "error": str(exc),
+                "warnings": [f"dynamics pack failed: {exc}"],
+            }
     return {
         "ok": ok,
         "dry_run": dry_run,
@@ -895,6 +957,7 @@ def run_ec616_pull_commands(
         "n_commands": len(commands),
         "n_measured": len(measured),
         "measured": measured,
+        "dynamics": dynamics,
         "probe": probe if "probe" in locals() else None,
         "safety": safety.snapshot(),
         "config": {
@@ -910,5 +973,6 @@ def run_ec616_pull_commands(
             "monitor_stale_s": monitor_stale_s,
             "tracking_bias_rad": bias,
             "inject_estop_at_s": estop_at,
+            "sample_dynamics": want_dyn,
         },
     }

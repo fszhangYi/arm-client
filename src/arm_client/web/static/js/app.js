@@ -881,6 +881,56 @@
     );
   }
 
+  function formatBodyFailDetail(rj, step) {
+    if (!rj || typeof rj !== "object") return "";
+    const rep = rj.report && typeof rj.report === "object" ? rj.report : {};
+    const fd =
+      rj.failure_detail ||
+      rep.failure_detail ||
+      null;
+    const parts = [];
+    const stepTag =
+      step && step.id === "g11_identify"
+        ? "⑤ 本地辨识"
+        : step && step.id === "g11_analyze"
+          ? "⑥ G11 交卷"
+          : step && step.title
+            ? String(step.title)
+            : "";
+    if (stepTag) parts.push(stepTag + "未通过");
+    if (rep.gate) parts.push("gate=" + rep.gate);
+    const msg =
+      (fd && fd.message) ||
+      rj.message ||
+      rep.ui_blurb ||
+      (Array.isArray(rj.gate_reasons) && rj.gate_reasons.length
+        ? rj.gate_reasons.join("；")
+        : "") ||
+      (Array.isArray(rep.gate_reasons) && rep.gate_reasons.length
+        ? rep.gate_reasons.join("；")
+        : "");
+    if (msg) parts.push(msg);
+    const joints =
+      (Array.isArray(rj.gate_joint_details) && rj.gate_joint_details) ||
+      (Array.isArray(rep.gate_joint_details) && rep.gate_joint_details) ||
+      (fd && Array.isArray(fd.joint_details) && fd.joint_details) ||
+      [];
+    if (joints.length) parts.push(joints.slice(0, 6).join(" | "));
+    const hints =
+      (Array.isArray(rj.gate_hints) && rj.gate_hints) ||
+      (Array.isArray(rep.gate_hints) && rep.gate_hints) ||
+      (fd && Array.isArray(fd.hints) && fd.hints) ||
+      [];
+    if (hints.length) parts.push("建议：" + hints.slice(0, 2).join("；"));
+    // Prefer long composed text; fall back empty so caller can use other fields.
+    const out = parts.filter(Boolean).join(" · ");
+    if (out && out.length > 12) return out;
+    if (rj.message && String(rj.message).length > String(rj.error || "").length) {
+      return String(rj.message);
+    }
+    return "";
+  }
+
   function isG11DynamicsPayload(payload) {
     if (!payload || typeof payload !== "object") return false;
     if (payload.module_id === "G11") return true;
@@ -890,54 +940,202 @@
     if (payload.residual_rms && payload.residual_rms.per_joint) return true;
     if (Array.isArray(payload.samples) && payload.samples.length && payload.source)
       return true;
+    var dyn = payload.dynamics;
+    if (
+      dyn &&
+      Array.isArray(dyn.samples) &&
+      dyn.samples.length &&
+      (dyn.excitation || dyn.source)
+    )
+      return true;
     return false;
   }
 
   function visualizeG11Dynamics(payload, call) {
-    const rep = (payload && payload.report) || {};
-    const ident = rep.identification || payload;
-    const params = ident.params || payload.params || {};
+    const dynBag =
+      payload && payload.dynamics && typeof payload.dynamics === "object"
+        ? payload.dynamics
+        : null;
+    const view = dynBag
+      ? Object.assign({}, dynBag, {
+          ok: payload.ok !== false && dynBag.ok !== false,
+        })
+      : payload;
+    const rep = (view && view.report) || (payload && payload.report) || {};
+    const ident = rep.identification || view;
+    const params = ident.params || view.params || {};
     const joints = Array.isArray(params.joints) ? params.joints : [];
     const residual =
-      ident.residual_rms || rep.residual_rms || payload.residual_rms || {};
+      ident.residual_rms || rep.residual_rms || view.residual_rms || {};
     const gate = String(
       rep.gate ||
-        (ident.ok === false ? "FAIL" : payload.ok === false ? "FAIL" : "")
+        (ident.ok === false ? "FAIL" : view.ok === false ? "FAIL" : "")
     );
     const nSamples =
-      ident.n_samples || payload.n_samples || (payload.samples && payload.samples.length);
+      ident.n_samples ||
+      view.n_samples ||
+      (view.samples && view.samples.length) ||
+      (payload.samples && payload.samples.length);
     let html = "";
+    const failDetail =
+      view.failure_detail ||
+      payload.failure_detail ||
+      rep.failure_detail ||
+      null;
+    const failMsg =
+      (failDetail && failDetail.message) ||
+      view.message ||
+      payload.message ||
+      rep.ui_blurb ||
+      view.error ||
+      payload.error ||
+      ident.error ||
+      "";
     if (gate) {
       html += `<div class="r1-verdict ${gate === "PASS" ? "ok" : gate === "WARN" ? "" : gate === "FAIL" ? "fail" : ""}">`;
       html += `<div class="r1-verdict-title">G11 动力学 ${escapeHtml(gate || "—")}</div>`;
+      html += `<div class="r1-verdict-sub">${escapeHtml(String(failMsg))}</div></div>`;
+    } else if (view.ok === false || payload.ok === false) {
+      html += `<div class="r1-verdict fail">`;
+      html += `<div class="r1-verdict-title">G11 辨识未通过</div>`;
       html += `<div class="r1-verdict-sub">${escapeHtml(
-        String(rep.ui_blurb || payload.error || ident.error || "")
+        String(failMsg || "质量门禁未通过")
+      )}</div></div>`;
+    } else if (dynBag && nSamples) {
+      html += `<div class="r1-verdict ok">`;
+      html += `<div class="r1-verdict-title">G11 执行采数</div>`;
+      html += `<div class="r1-verdict-sub">${escapeHtml(
+        String(view.excitation || "ec616_tt_pull") + " · n=" + nSamples
       )}</div></div>`;
     }
     const chips = [];
     if (call) chips.push(chip(`${call.method || "POST"} G11`));
-    if (payload.source)
-      chips.push(chip(`source=${payload.source}`, payload.source === "dry_run" ? "" : "ok"));
-    if (ident.method || payload.method)
-      chips.push(chip(String(ident.method || payload.method).toUpperCase()));
+    const src = view.source || payload.source;
+    if (src) chips.push(chip(`source=${src}`, src === "dry_run" ? "" : "ok"));
+    if (view.excitation) chips.push(chip(String(view.excitation)));
+    if (ident.method || view.method || payload.method)
+      chips.push(
+        chip(String(ident.method || view.method || payload.method).toUpperCase())
+      );
     if (nSamples != null) chips.push(chip(`n=${nSamples}`));
     if (residual.overall != null)
       chips.push(
         chip(`RMS ${Number(residual.overall).toFixed(3)} Nm`),
         residual.overall < 0.5 ? "ok" : ""
       );
-    if (payload.tau_unit) chips.push(chip(`tau_unit=${payload.tau_unit}`));
+    const tauU = view.tau_unit || payload.tau_unit;
+    if (tauU) chips.push(chip(`tau_unit=${tauU}`));
+    const quality =
+      ident.quality ||
+      rep.quality ||
+      view.quality ||
+      payload.quality ||
+      null;
+    if (quality) {
+      chips.push(
+        chip(
+          `可辨 ${quality.n_identifiable != null ? quality.n_identifiable : "?"}/${
+            ident.n_joints != null ? ident.n_joints : joints.length || "?"
+          }`,
+          quality.n_physics_fail || quality.n_unidentifiable ? "fail" : "ok"
+        )
+      );
+      if (quality.n_physics_fail)
+        chips.push(chip(`物理失败 ${quality.n_physics_fail}`, "fail"));
+      if (quality.n_unidentifiable)
+        chips.push(chip(`不可辨 ${quality.n_unidentifiable}`, "fail"));
+      if (quality.n_weak_excitation)
+        chips.push(chip(`弱激励 ${quality.n_weak_excitation}`, "warn"));
+    }
     html += `<div class="viz-chips">${chips.join("")}</div>`;
+    const gateReasons =
+      (failDetail && failDetail.reasons) ||
+      view.gate_reasons ||
+      payload.gate_reasons ||
+      rep.gate_reasons ||
+      [];
+    const gateJoints =
+      (failDetail && failDetail.joint_details) ||
+      view.gate_joint_details ||
+      payload.gate_joint_details ||
+      rep.gate_joint_details ||
+      [];
+    const gateHints =
+      (failDetail && failDetail.hints) ||
+      view.gate_hints ||
+      payload.gate_hints ||
+      rep.gate_hints ||
+      [];
+    if (
+      (view.ok === false || payload.ok === false || gate === "FAIL" || gate === "WARN") &&
+      (gateReasons.length || gateJoints.length || gateHints.length)
+    ) {
+      html += `<div class="r1-verdict-sub" style="margin:8px 0 4px;white-space:pre-wrap">`;
+      if (gateReasons.length) {
+        html +=
+          `<div><strong>失败原因</strong></div><ul style="margin:4px 0 8px 18px">` +
+          gateReasons
+            .map(function (r) {
+              return `<li>${escapeHtml(String(r))}</li>`;
+            })
+            .join("") +
+          `</ul>`;
+      }
+      if (gateJoints.length) {
+        html +=
+          `<div><strong>逐轴明细</strong></div><ul style="margin:4px 0 8px 18px">` +
+          gateJoints
+            .map(function (r) {
+              return `<li>${escapeHtml(String(r))}</li>`;
+            })
+            .join("") +
+          `</ul>`;
+      }
+      if (gateHints.length) {
+        html +=
+          `<div><strong>建议</strong></div><ul style="margin:4px 0 8px 18px">` +
+          gateHints
+            .map(function (r) {
+              return `<li>${escapeHtml(String(r))}</li>`;
+            })
+            .join("") +
+          `</ul>`;
+      }
+      html += `</div>`;
+    }
+    const excitation =
+      ident.excitation || rep.excitation || view.excitation || payload.excitation || [];
+    const physics =
+      ident.physics || rep.physics || view.physics || payload.physics || [];
+    const excByJ = {};
+    (Array.isArray(excitation) ? excitation : []).forEach(function (e) {
+      if (e && e.joint != null) excByJ[e.joint] = e;
+    });
+    const phyByJ = {};
+    (Array.isArray(physics) ? physics : []).forEach(function (p) {
+      if (p && p.joint != null) phyByJ[p.joint] = p;
+    });
     if (joints.length) {
       html += tableFromArray(
         joints.map(function (j) {
+          const jj = j.joint;
+          const ex = excByJ[jj] || {};
+          const ph = phyByJ[jj] || {};
+          const cond =
+            ex.cond_inf || ex.cond == null
+              ? "inf"
+              : Number(ex.cond).toExponential(1);
           return {
-            j: j.joint,
+            j: jj,
             I: j.I != null ? Number(j.I).toFixed(4) : "",
             b: j.b != null ? Number(j.b).toFixed(4) : "",
             f: j.f != null ? Number(j.f).toFixed(4) : "",
             g_sin: j.g_sin != null ? Number(j.g_sin).toFixed(3) : "",
             g_cos: j.g_cos != null ? Number(j.g_cos).toFixed(3) : "",
+            ok: j.identifiable === false || ph.ok === false ? "否" : ex.status === "ok" ? "是" : ex.status || "",
+            std_qd: ex.std_qd != null ? Number(ex.std_qd).toFixed(3) : "",
+            std_qdd: ex.std_qdd != null ? Number(ex.std_qdd).toFixed(3) : "",
+            cond: cond,
           };
         }),
         "g11_joint_params"
@@ -950,7 +1148,21 @@
         })
         .join("")}</div>`;
     }
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    const warns =
+      ident.warnings ||
+      rep.warnings ||
+      view.warnings ||
+      payload.warnings ||
+      [];
+    if (Array.isArray(warns) && warns.length) {
+      html += `<div class="subhead">质量告警</div><ul class="viz-list">${warns
+        .slice(0, 12)
+        .map(function (w) {
+          return `<li>${escapeHtml(String(w))}</li>`;
+        })
+        .join("")}</ul>`;
+    }
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1086,7 +1298,7 @@
       if (tool.enabled != null) html += chip(`tool_on=${!!tool.enabled}`);
       html += `</div>`;
     }
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1169,7 +1381,7 @@
       );
     }
 
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1469,7 +1681,7 @@
         "fault_taxonomy"
       );
     }
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1551,7 +1763,7 @@
           .join(" ") +
         `</div>`;
     }
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1785,7 +1997,7 @@
         .join(" ")}</div>`;
     }
 
-    html += `<details class="r1-raw-details"><summary>完整结构树</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1905,7 +2117,7 @@
       }
     }
 
-    html += `<details class="r1-raw-details"><summary>完整结构树（高级）</summary><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary class="json-summary-row"><span>完整结构树（高级）</span> <button type="button" class="btn ghost compact json-copy-btn" data-copy-json="rawPane" title="复制原始 JSON">复制</button></summary><div class="json-tree">${renderTree(
       payload
     )}</div></details>`;
     return html;
@@ -1946,10 +2158,20 @@
     if (ArmViz.setPaused) ArmViz.setPaused(true);
     const data = Object.assign({}, workspace);
     if (!data.path_frames && Array.isArray(data.frames)) data.path_frames = data.frames;
+    // Avoid clearing already-loaded URDF when dialect overlay omits urdf blob.
+    if (!data.urdf && recipeCtx && recipeCtx.workspace && recipeCtx.workspace.urdf) {
+      data.urdf = recipeCtx.workspace.urdf;
+    }
     if (ArmViz.showWorkspace) {
-      ArmViz.showWorkspace(data, { keepCamera: false, fitCamera: true });
+      ArmViz.showWorkspace(data, {
+        keepCamera: data.source === "dialect",
+        fitCamera: data.source !== "dialect",
+      });
     } else if (ArmViz.showTrajectory) {
-      ArmViz.showTrajectory(data, { keepCamera: false, fitCamera: true });
+      ArmViz.showTrajectory(data, {
+        keepCamera: data.source === "dialect",
+        fitCamera: data.source !== "dialect",
+      });
     }
     const hasTraj =
       Array.isArray(data.traj_frames) && data.traj_frames.length > 1;
@@ -1957,33 +2179,168 @@
     if (ArmViz.setRouteVisibility) {
       ArmViz.setRouteVisibility({ path: true, traj: hasTraj });
     }
+    const isExc = data.source === "trajectory";
+    const isDialect = data.source === "dialect";
+    // Dialect nominal can be 1k+ points (G11); auto-play burns CPU/GPU — show static only.
     if (ArmViz.restartPlayback) ArmViz.restartPlayback();
-    if (ArmViz.setPaused) ArmViz.setPaused(false);
+    if (ArmViz.setPaused) ArmViz.setPaused(!!isDialect);
     const nPath = (data.path_frames || []).length;
     const nTraj = (data.traj_frames || []).length;
     if ($("vizHint")) {
-      $("vizHint").textContent = hasTraj
-        ? "规划轨迹动画播放中 · 路径 " + nPath + " 路点 · 轨迹 " + nTraj + " 采样"
-        : "规划路径动画播放中 · " + nPath + " 路点";
+      $("vizHint").textContent = isDialect
+        ? "方言名义轨迹已上画布（静止，不自动播放）· " + (nTraj || nPath) + " 采样"
+        : isExc
+          ? "G11 激励轨迹播放中 · " + (nTraj || nPath) + " 采样"
+          : hasTraj
+            ? "规划轨迹动画播放中 · 路径 " + nPath + " 路点 · 轨迹 " + nTraj + " 采样"
+            : "规划路径动画播放中 · " + nPath + " 路点";
     }
     if ($("liveJointReadout")) {
       const fr =
         (hasTraj ? data.traj_frames[0] : null) ||
         (data.path_frames && data.path_frames[0]) ||
         null;
+      const tag = isDialect ? "方言预览" : isExc ? "激励回放" : "规划回放";
       $("liveJointReadout").textContent = fr && fr.q
-        ? "规划回放 · q(rad) " + formatJoints(fr.q)
-        : "规划回放中";
+        ? tag + " · q(rad) " + formatJoints(fr.q)
+        : tag;
     }
   }
 
   function isPlanStepResult(stepId, payload) {
     if (stepId === "plan") return true;
+    if (stepId === "g11_excitation") return true;
     if (!payload || typeof payload !== "object") return false;
     return (
       Array.isArray(payload.path) ||
-      (payload.success != null && payload.algorithm != null)
+      (payload.success != null && payload.algorithm != null) ||
+      (payload.kind === "multisine" && payload.trajectory) ||
+      (payload.ok && payload.n_excite_samples != null)
     );
+  }
+
+  function isExcitationStep(step) {
+    if (!step) return false;
+    if (step.id === "g11_excitation") return true;
+    return String(step.op || "").indexOf("/api/model/dynamics/excitation") >= 0;
+  }
+
+  function isDialectTranslateStep(step) {
+    if (!step) return false;
+    const id = String(step.id || "");
+    if (
+      id === "export" ||
+      id === "g7_export" ||
+      id === "export_gate" ||
+      /_export$/.test(id)
+    ) {
+      return true;
+    }
+    const op = String(step.op || "");
+    if (op.indexOf("/api/execution/export") >= 0) return true;
+    if (op.indexOf("/api/execution/preview") >= 0) return true;
+    const title = String(step.title || "");
+    if (/方言|翻译/.test(title) && /export|preview|契约/.test(op + id + title)) {
+      return true;
+    }
+    return false;
+  }
+
+  function downsampleFrames(frames, maxN) {
+    const list = Array.isArray(frames) ? frames : [];
+    const cap = Math.max(8, maxN || 40);
+    if (list.length <= cap) return list.slice();
+    const stride = Math.max(1, Math.floor(list.length / cap));
+    const out = [];
+    for (let i = 0; i < list.length; i += stride) out.push(list[i]);
+    if (out.length && out[out.length - 1] !== list[list.length - 1]) {
+      out.push(list[list.length - 1]);
+    }
+    return out;
+  }
+
+  function workspaceFromDialectPayload(payload, baseWs) {
+    if (
+      payload &&
+      (payload.commands_truncated ||
+        (payload.summary && payload.summary.commands_truncated))
+    ) {
+      return null;
+    }
+    let nominal =
+      (payload && Array.isArray(payload.nominal) && payload.nominal) ||
+      (payload &&
+        payload.export &&
+        Array.isArray(payload.export.nominal) &&
+        payload.export.nominal) ||
+      null;
+    if ((!nominal || !nominal.length) && payload && Array.isArray(payload.commands)) {
+      nominal = [];
+      for (let i = 0; i < payload.commands.length; i++) {
+        const c = payload.commands[i];
+        if (!c) continue;
+        const op = String(c.op || "");
+        if (
+          op !== "tt_add_joint" &&
+          op !== "writeServoj" &&
+          op !== "writeTrajectoryPoint"
+        ) {
+          continue;
+        }
+        const q = c.joints_rad || c.q_rad || c.positions;
+        if (!Array.isArray(q) || !q.length) continue;
+        nominal.push({
+          t: c.t != null ? Number(c.t) : nominal.length * 0.008,
+          q_rad: q,
+        });
+      }
+    }
+    if (!nominal || !nominal.length) return null;
+    const traj = [];
+    for (let i = 0; i < nominal.length; i++) {
+      const n = nominal[i];
+      if (!n) continue;
+      const q = n.q_rad || n.q || n.joints_rad;
+      if (!Array.isArray(q) || !q.length) continue;
+      traj.push({
+        t: n.t != null ? Number(n.t) : i * 0.008,
+        q: q.slice(),
+      });
+    }
+    if (traj.length < 2) return null;
+    const ws = Object.assign({}, baseWs || {});
+    // Keep URDF / obstacles from base viz; replace timed samples with dialect nominal.
+    if (baseWs && baseWs.urdf && !ws.urdf) ws.urdf = baseWs.urdf;
+    // Sparse preview only — full TT streams (G11 ~1k+) must not drive the viz loop.
+    const preview = downsampleFrames(traj, 24);
+    ws.traj_frames = preview;
+    ws.path_frames = downsampleFrames(traj, 40);
+    ws.frames = preview;
+    ws.source = "dialect";
+    ws.adapter_id = (payload && payload.adapter_id) || ws.adapter_id;
+    ws.trajectory = Object.assign({}, ws.trajectory || {}, {
+      n_samples: traj.length,
+      n_preview: preview.length,
+      duration: traj[traj.length - 1].t,
+      method: "dialect_nominal",
+      autoplay: false,
+    });
+    return ws;
+  }
+
+  async function attachWorkspaceForStep(step, payload) {
+    let ws = null;
+    try {
+      ws = await fetchWorkspaceViz();
+    } catch (_e) {
+      ws = recipeCtx.workspace || null;
+    }
+    if (isDialectTranslateStep(step)) {
+      const dialectWs = workspaceFromDialectPayload(payload, ws);
+      if (dialectWs) ws = dialectWs;
+      else if (ws) ws = Object.assign({}, ws, { source: ws.source || "trajectory" });
+    }
+    return ws;
   }
 
   function playMeasuredOnCanvas(measured) {
@@ -2815,6 +3172,7 @@
         <button type="button" class="tab compact ${
           mode === "raw" ? "active" : ""
         }" data-rpm="raw">Raw JSON</button>
+        <button type="button" class="btn ghost compact json-copy-btn" data-rpm-copy title="复制本步 Raw JSON">复制</button>
         <button type="button" class="btn ghost compact" data-rpm-reset title="恢复本步默认参数">恢复默认</button>
       </div>
       <div class="recipe-param-form" ${mode === "form" ? "" : "hidden"}></div>
@@ -3339,27 +3697,63 @@
           });
         } else if (f.type === "select") {
           input = document.createElement("select");
+          const optTitles =
+            f.optionTitles && typeof f.optionTitles === "object"
+              ? f.optionTitles
+              : null;
+          const optLabels =
+            f.optionLabels && typeof f.optionLabels === "object"
+              ? f.optionLabels
+              : null;
+          const applySelectTitle = function (val) {
+            if (optTitles && optTitles[val]) {
+              input.title = String(optTitles[val]);
+              return;
+            }
+            if (f.title) {
+              input.title = String(f.title);
+              return;
+            }
+            if (f.hint) input.title = String(f.hint);
+          };
           (f.options || []).forEach((opt) => {
             const o = document.createElement("option");
             o.value = opt;
-            o.textContent = opt;
+            o.textContent =
+              optLabels && optLabels[opt] != null
+                ? String(optLabels[opt])
+                : opt;
+            if (optTitles && optTitles[opt]) o.title = String(optTitles[opt]);
             if (String(cur) === String(opt)) o.selected = true;
             input.appendChild(o);
           });
           if (cur != null && !(f.options || []).includes(String(cur))) {
             const o = document.createElement("option");
             o.value = String(cur);
-            o.textContent = String(cur);
+            o.textContent =
+              optLabels && optLabels[cur] != null
+                ? String(optLabels[cur])
+                : String(cur);
             o.selected = true;
             input.appendChild(o);
           }
+          applySelectTitle(cur != null ? String(cur) : input.value);
+          if (f.title) title.title = String(f.title);
           input.addEventListener("change", () => {
             Recipes.setByPath(params, f.key, input.value);
+            applySelectTitle(input.value);
             if (f.key === "mode") {
               seedG5ManualPointsIfNeeded();
               if (step.id === "g5_prepare_ok") {
                 recipeCtx.g5_mode = String(input.value || "");
               }
+            }
+            if (
+              f.key === "intensity" &&
+              step.id === "g11_excitation" &&
+              typeof Recipes.applyG11Intensity === "function"
+            ) {
+              Recipes.applyG11Intensity(params, input.value);
             }
             setStepParamObj(step.id, params);
             // Mode (and similar) may toggle sibling field visibility.
@@ -3635,6 +4029,14 @@
         toast(step.title + " 参数已恢复默认", "ok");
       });
     }
+    const copyBtn = wrap.querySelector("[data-rpm-copy]");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        copyTextToClipboard(ta.value || "", "本步 Raw JSON 已复制");
+      });
+    }
     ta.addEventListener("change", applyRawToObj);
     ta.addEventListener("blur", applyRawToObj);
     rebuildForm();
@@ -3817,10 +4219,28 @@
       const ws = entry.workspace;
       const nPath = (ws.path_frames || []).length;
       const nTraj = (ws.traj_frames || []).length;
+      const isExc =
+        selectedRecipeStep === "g11_excitation" || ws.source === "trajectory";
+      const isDialect = ws.source === "dialect" || isDialectTranslateStep({
+        id: selectedRecipeStep,
+      });
       html =
-        `<div class="r1-verdict ok"><div class="r1-verdict-title">规划已上画布</div>` +
-        `<div class="r1-verdict-sub">路径 ${nPath} 路点` +
-        (nTraj ? ` · 时间轨迹 ${nTraj} 采样 · 动画播放中` : " · 按路点动画播放中") +
+        `<div class="r1-verdict ok"><div class="r1-verdict-title">${
+          isDialect
+            ? "方言轨迹已上画布"
+            : isExc
+              ? "激励轨迹已上画布"
+              : "规划已上画布"
+        }</div>` +
+        `<div class="r1-verdict-sub">` +
+        (isDialect
+          ? `方言名义轨迹预览 ${nTraj || nPath} 采样 · 已暂停（不自动播放）`
+          : isExc
+            ? `时间轨迹 ${nTraj || nPath} 采样 · 动画播放中`
+            : `路径 ${nPath} 路点` +
+              (nTraj
+                ? ` · 时间轨迹 ${nTraj} 采样 · 动画播放中`
+                : " · 按路点动画播放中")) +
         `</div></div>` +
         html;
     }
@@ -3956,10 +4376,13 @@
           rj.report && Array.isArray(rj.report.fault_codes)
             ? rj.report.fault_codes
             : [];
+        const detailMsg = formatBodyFailDetail(rj, step);
         throw new Error(
           String(
-            rj.error ||
+            detailMsg ||
+              rj.message ||
               (rj.report && rj.report.ui_blurb) ||
+              rj.error ||
               (tax.length
                 ? tax.slice(0, 4).join(" | ")
                 : faults.length
@@ -3984,7 +4407,57 @@
       }
     }
     if (step.after) step.after(recipeCtx, data);
+    applyG11ExcitationEcho(step);
     return data;
+  }
+
+  function applyG11ExcitationEcho(step) {
+    if (!step || step.id !== "g11_excitation") return;
+    const echo = recipeCtx && recipeCtx._g11_excitation_echo;
+    if (!echo || typeof echo !== "object") return;
+    const rid = ensureRecipeParamBucket();
+    const cur =
+      (recipeParamsStore[rid] && recipeParamsStore[rid][step.id]) || {};
+    const next = Object.assign({}, cur);
+    [
+      "intensity",
+      "center_q",
+      "amplitude_rad",
+      "omega_rad_s",
+      "phase_rad",
+      "duration_s",
+      "v_max",
+      "a_max",
+      "dt",
+    ].forEach(function (k) {
+      if (echo[k] != null) next[k] = echo[k];
+    });
+    recipeParamsStore[rid][step.id] = next;
+    delete recipeCtx._g11_excitation_echo;
+    const host = document.querySelector(
+      '.recipe-step[data-step-id="g11_excitation"] .recipe-param-host'
+    );
+    if (host && typeof renderStepParamEditor === "function") {
+      try {
+        renderStepParamEditor(step, host);
+      } catch (_e) {
+        /* ignore paint race */
+      }
+    }
+    const sw = recipeCtx && recipeCtx._g11_excitation_safety;
+    if (sw && sw.length && typeof setHealth === "function") {
+      const nearLimit = sw.some(function (w) {
+        return /中心|幅值|限位/.test(String(w));
+      });
+      setHealth(
+        nearLimit ? "warn" : "ok",
+        "② 激励已回写实际参数" +
+          (nearLimit ? " · 近限位已挪中心/保幅值" : "") +
+          " · " +
+          sw.slice(0, 2).join("；")
+      );
+      delete recipeCtx._g11_excitation_safety;
+    }
   }
 
   function robotIpValue() {
@@ -4070,6 +4543,7 @@
       throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
       if (step.after) step.after(recipeCtx, data);
+    applyG11ExcitationEcho(step);
     return data;
   }
 
@@ -4152,12 +4626,12 @@
         recipeCtx.nominal = null;
         invalidatePullCommandCache();
       }
-      if (step.id === "export" || step.op === "POST /api/execution/export") {
+      if (isDialectTranslateStep(step)) {
         invalidatePullCommandCache();
       }
       refreshPendingStepParams();
       if (
-        (step.id === "export" || step.op === "POST /api/execution/export") &&
+        isDialectTranslateStep(step) &&
         Array.isArray(recipeCtx.commands) &&
         recipeCtx.commands.length
       ) {
@@ -4220,13 +4694,31 @@
         call,
         raw: packed.raw || data,
       };
-      if (step.id === "plan" || step.op === "POST /api/plan/run") {
+      if (
+        step.id === "plan" ||
+        step.op === "POST /api/plan/run" ||
+        isExcitationStep(step) ||
+        isDialectTranslateStep(step)
+      ) {
         try {
-          const ws = await fetchWorkspaceViz();
-          recipeResults[step.id].workspace = ws;
-          recipeCtx.workspace = ws;
+          const ws = await attachWorkspaceForStep(step, viz);
+          if (ws) {
+            recipeResults[step.id].workspace = ws;
+            recipeCtx.workspace = ws;
+          } else if (isDialectTranslateStep(step)) {
+            toast(step.title + " 通过，但无可播放轨迹帧", "warn");
+          }
         } catch (vizErr) {
-          toast("规划成功，但画布加载失败: " + String(vizErr.message || vizErr), "warn");
+          toast(
+            (isDialectTranslateStep(step)
+              ? "方言导出成功"
+              : isExcitationStep(step)
+                ? "激励成功"
+                : "规划成功") +
+              "，但画布加载失败: " +
+              String(vizErr.message || vizErr),
+            "warn"
+          );
         }
       }
       recipeStepStatus[step.id] = { status: "passed" };
@@ -4670,6 +5162,8 @@
     if ($("btnRobotArm")) $("btnRobotArm").hidden = !connected;
     if ($("btnRobotDisarm")) $("btnRobotDisarm").hidden = !connected;
     if ($("btnCopyJoints")) $("btnCopyJoints").hidden = !connected;
+    if ($("btnRobotTorqueProbe")) $("btnRobotTorqueProbe").hidden = !connected;
+    if (!connected && $("robotTorquePill")) $("robotTorquePill").hidden = true;
     if ($("btnRobotArm")) $("btnRobotArm").disabled = !connected || armed || !!(st && st.soft_estop);
     if ($("btnRobotDisarm")) $("btnRobotDisarm").disabled = !connected || !armed;
     if ($("btnRobotConnect"))
@@ -4953,17 +5447,92 @@
     throw new Error("请先连接机械臂后再同步关节角");
   }
 
-  async function copyCurrentJoints() {
+  function setRobotTorquePill(kind, text) {
+    const el = $("robotTorquePill");
+    if (!el) return;
+    el.hidden = false;
+    el.className = "pill " + (kind || "");
+    el.textContent = text || "τ —";
+  }
+
+  async function probeRobotTorque() {
+    if (!robotConnected) {
+      toast("请先连接机械臂", "warn");
+      return;
+    }
+    setBusy(true);
+    setHealth("warn", "探测力矩…");
     try {
-      const got = await fetchCurrentJointsRad();
-      const q = got.q;
-      const payload = got.payload;
-      const text = JSON.stringify(q);
+      const r = await fetch("/api/robot/torque-probe");
+      const data = await r.json();
+      if (!r.ok) {
+        const msg =
+          (data.detail && data.detail.message) ||
+          (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data));
+        throw new Error(msg);
+      }
+      const tau = Array.isArray(data.tau) ? data.tau : [];
+      const preview = tau
+        .slice(0, 6)
+        .map((x) => (x == null || Number.isNaN(Number(x)) ? "—" : Number(x).toFixed(3)))
+        .join(", ");
+      const fields = (data.present_fields || []).join(", ") || "无";
+      if (data.usable) {
+        setRobotTorquePill("ok", "τ 可用");
+        toast(data.message || "力矩可用", "ok");
+        setHealth("ok", "力矩可用 · " + (data.tau_unit || "nm"));
+      } else if (data.present_fields && data.present_fields.length) {
+        setRobotTorquePill("warn", data.all_zero ? "τ 全 0" : "τ 弱");
+        toast(data.message || "有字段但当前不可用", "warn");
+        setHealth("warn", "力矩探测：字段有、数值弱");
+      } else {
+        setRobotTorquePill("fail", "τ 无");
+        toast(data.message || "无力矩字段", "err");
+        setHealth("fail", "monitor 无力矩");
+      }
+      if ($("rawPane")) {
+        $("rawPane").textContent = JSON.stringify(data, null, 2);
+      }
+      if ($("vizPane")) {
+        $("vizPane").innerHTML =
+          `<div class="r1-verdict ${
+            data.usable ? "ok" : data.present_fields && data.present_fields.length ? "" : "fail"
+          }">` +
+          `<div class="r1-verdict-title">力矩探测</div>` +
+          `<div class="r1-verdict-sub">${escapeHtml(data.message || "")}</div></div>` +
+          `<div class="viz-chips">` +
+          chip(`unit=${data.tau_unit || "—"}`, data.usable ? "ok" : "") +
+          chip(`fields=${fields}`) +
+          chip(`usable=${!!data.usable}`, data.usable ? "ok" : "fail") +
+          `</div>` +
+          `<div class="subhead">当前 τ</div>` +
+          `<pre class="detail" style="margin:0;white-space:pre-wrap">[${escapeHtml(
+            preview
+          )}]</pre>` +
+          `<p class="muted" style="margin-top:8px;font-size:12px">完整结果已写入「原始 JSON」。静止时全 0 可轻动关节后再点一次。</p>`;
+        setTab("viz");
+      }
+    } catch (err) {
+      setRobotTorquePill("fail", "τ 失败");
+      toast(String(err.message || err), "err");
+      setHealth("fail", "力矩探测失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyTextToClipboard(text, okMsg) {
+    const t = text == null ? "" : String(text);
+    if (!t.trim() || t === "尚无结果。") {
+      toast("没有可复制的 JSON", "warn");
+      return false;
+    }
+    try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(t);
       } else {
         const ta = document.createElement("textarea");
-        ta.value = text;
+        ta.value = t;
         ta.style.position = "fixed";
         ta.style.left = "-9999px";
         document.body.appendChild(ta);
@@ -4971,7 +5540,21 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      toast("已复制 q_rad: " + formatJoints(q), "ok");
+      toast(okMsg || "已复制 JSON", "ok");
+      return true;
+    } catch (err) {
+      toast("复制失败: " + String(err.message || err), "err");
+      return false;
+    }
+  }
+
+  async function copyCurrentJoints() {
+    try {
+      const got = await fetchCurrentJointsRad();
+      const q = got.q;
+      const payload = got.payload;
+      const text = JSON.stringify(q);
+      await copyTextToClipboard(text, "已复制 q_rad: " + formatJoints(q));
       if ($("liveJointReadout")) {
         $("liveJointReadout").textContent =
           "已复制 q(rad) " +
@@ -4996,7 +5579,10 @@
       key === "goal" ||
       key === "start_q" ||
       key === "goal_q" ||
-      /(^|\.)(start|goal)_?q?$/.test(key)
+      key === "q_start" ||
+      key === "q_goal" ||
+      /(^|\.)(start|goal)_?q?$/.test(key) ||
+      /(^|\.)q_(start|goal)$/.test(key)
     ) {
       return true;
     }
@@ -5150,6 +5736,8 @@
   $("btnRobotDisarm") && $("btnRobotDisarm").addEventListener("click", disarmRobot);
   $("btnCopyJoints") &&
     $("btnCopyJoints").addEventListener("click", copyCurrentJoints);
+  $("btnRobotTorqueProbe") &&
+    $("btnRobotTorqueProbe").addEventListener("click", probeRobotTorque);
   $("btnRobotSafetyApply") &&
     $("btnRobotSafetyApply").addEventListener("click", applyRobotSafetyConfig);
   $("btnRobotEstop") &&
@@ -5231,6 +5819,36 @@
   });
   document.querySelectorAll(".req-tabs .tab").forEach((t) => {
     t.addEventListener("click", () => setReqTab(t.dataset.reqTab));
+  });
+  if ($("btnCopyResultJson")) {
+    $("btnCopyResultJson").addEventListener("click", () => {
+      copyTextToClipboard(
+        ($("rawPane") && $("rawPane").textContent) || "",
+        "结果原始 JSON 已复制"
+      );
+    });
+  }
+  if ($("btnCopyReqJson")) {
+    $("btnCopyReqJson").addEventListener("click", () => {
+      const ed = $("bodyEditor");
+      copyTextToClipboard((ed && ed.value) || "", "请求原始 JSON 已复制");
+    });
+  }
+  // 「完整结构树」等内联复制：优先 rawPane，否则取最近 pre/json-tree 文本
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target && ev.target.closest && ev.target.closest("[data-copy-json]");
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const sel = btn.getAttribute("data-copy-json");
+    let text = "";
+    if (sel === "rawPane") {
+      text = ($("rawPane") && $("rawPane").textContent) || "";
+    } else if (sel) {
+      const el = document.querySelector(sel);
+      text = el ? el.value || el.textContent || "" : "";
+    }
+    copyTextToClipboard(text, "JSON 已复制");
   });
   ["apiFilter", "apiGroupFilter", "apiFailOnly"].forEach((id) => {
     const el = $(id);

@@ -99,12 +99,14 @@
             <button id="btnRobotArm" class="btn compact" type="button" hidden title="使能 + TT_init（写轨迹前必点）">Arm</button>
             <button id="btnRobotDisarm" class="btn ghost compact" type="button" hidden title="卸使能 / stop">Disarm</button>
             <button id="btnCopyJoints" class="btn ghost compact" type="button" hidden title="复制当前关节角 q_rad（JSON 数组）到剪贴板">获取 joints</button>
+            <button id="btnRobotTorqueProbe" class="btn ghost compact" type="button" hidden title="探测 monitor 是否输出 jointTorque/torque（G11 真机采数前置）">测试力矩</button>
             <button id="btnRobotEstop" class="btn danger compact" type="button" title="软件急停（R2）">急停</button>
             <button id="btnRobotEstopClear" class="btn ghost compact" type="button" hidden title="清除软件急停锁存">清急停</button>
           </div>
           <div class="row" style="margin-top:6px">
             <span id="robotLinkPill" class="pill warn">未连接</span>
             <span id="robotPhasePill" class="pill">phase IDLE</span>
+            <span id="robotTorquePill" class="pill" hidden title="最近一次力矩探测">τ —</span>
           </div>
           <details class="adv" id="robotSafetyPanel">
             <summary>R2 安全参数</summary>
@@ -232,9 +234,10 @@
             <div id="queryParamsHost" class="field-grid hidden"></div>
 
             <div id="bodySection" class="hidden">
-              <div class="req-tabs">
+              <div class="req-tabs json-tab-row">
                 <button type="button" class="tab active" data-req-tab="form">表单</button>
                 <button type="button" class="tab" data-req-tab="raw">原始 JSON</button>
+                <button id="btnCopyReqJson" class="btn ghost compact json-copy-btn" type="button" title="复制请求原始 JSON">复制</button>
               </div>
               <div id="formPane" class="form-pane"></div>
               <div id="rawBodyPane" class="hidden">
@@ -252,9 +255,10 @@
             </div>
           </div>
 
-          <div class="result-tabs">
+          <div class="result-tabs json-tab-row">
             <button type="button" class="tab active" data-tab="viz">结果说明</button>
             <button type="button" class="tab" data-tab="raw">原始 JSON</button>
+            <button id="btnCopyResultJson" class="btn ghost compact json-copy-btn" type="button" title="复制结果原始 JSON">复制</button>
           </div>
           <div id="vizPane" class="result-pane">
             <div class="empty-state">
@@ -410,8 +414,8 @@
   <script src="/static/js/form_sync.js?v=20261201p6u5"></script>
   <script src="/static/js/tours.js?v=20261203teachSteps"></script>
   <script src="/static/js/ux.js?v=20261203historyModal"></script>
-  <script src="/static/js/recipes.js?v=20261202commitC"></script>
+  <script src="/static/js/recipes.js?v=20261203g11LiftZ"></script>
   <script src="/static/js/result_explain.js?v=20261203resultExplain"></script>
-  <script src="/static/js/app.js?v=20261203resultExplain"></script>
+  <script src="/static/js/app.js?v=20261203noDialectAnim"></script>
 </body>
 </html>
