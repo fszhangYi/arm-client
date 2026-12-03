@@ -1791,17 +1791,48 @@
     return html;
   }
 
-  function visualizePayload(payload, call) {
-    if (isG11DynamicsPayload(payload)) return visualizeG11Dynamics(payload, call);
-    if (isG2InjectPayload(payload)) return visualizeG2Inject(payload, call);
-    if (isG5CalibPayload(payload)) return visualizeG5Calib(payload, call);
-    if (isG9ToppPayload(payload)) return visualizeG9Topp(payload, call);
-    if (isG7SegmentPayload(payload)) return visualizeG7Segments(payload, call);
-    if (isG6DiagnosePayload(payload)) return visualizeG6Diagnose(payload, call);
-    if (isG4BenchPayload(payload)) return visualizeG4Bench(payload, call);
-    if (isG3GatePayload(payload)) return visualizeG3Gate(payload, call);
-    if (isEc616PullPayload(payload)) return visualizeEc616Pull(payload, call);
+  function explainPrefix(payload, call, opts) {
+    if (window.ArmClientResultExplain && ArmClientResultExplain.render) {
+      try {
+        return ArmClientResultExplain.render(payload, call, opts || {}) || "";
+      } catch (_) {
+        return "";
+      }
+    }
+    return "";
+  }
 
+  function friendlyTableTitle(key) {
+    if (window.ArmClientResultExplain && ArmClientResultExplain.labelForKey) {
+      return ArmClientResultExplain.labelForKey(key);
+    }
+    return key;
+  }
+
+  function visualizePayload(payload, call) {
+    const prefix = explainPrefix(payload, call);
+    let body = "";
+    if (isG11DynamicsPayload(payload)) body = visualizeG11Dynamics(payload, call);
+    else if (isG2InjectPayload(payload)) body = visualizeG2Inject(payload, call);
+    else if (isG5CalibPayload(payload)) body = visualizeG5Calib(payload, call);
+    else if (isG9ToppPayload(payload)) body = visualizeG9Topp(payload, call);
+    else if (isG7SegmentPayload(payload)) body = visualizeG7Segments(payload, call);
+    else if (isG6DiagnosePayload(payload)) body = visualizeG6Diagnose(payload, call);
+    else if (isG4BenchPayload(payload)) body = visualizeG4Bench(payload, call);
+    else if (isG3GatePayload(payload)) body = visualizeG3Gate(payload, call);
+    else if (isEc616PullPayload(payload)) body = visualizeEc616Pull(payload, call);
+    else body = visualizeGenericPayload(payload, call);
+
+    return (
+      prefix +
+      '<section class="rx-viz-body" aria-label="结果可视化细节">' +
+      '<div class="rx-viz-body-title">可视化细节</div>' +
+      body +
+      "</section>"
+    );
+  }
+
+  function visualizeGenericPayload(payload, call) {
     const chips = [];
     if (call) {
       chips.push(chip(`${call.method} ${call.path}`));
@@ -1839,10 +1870,6 @@
       }
       if (payload.algorithm) chips.push(chip(`algo=${payload.algorithm}`));
       if (payload.job_id) chips.push(chip(`job=${payload.job_id}`));
-      // export step: command dialect bars
-      if (Array.isArray(payload.commands) && payload.commands.length) {
-        // handled below after chips
-      }
       if (Array.isArray(payload.path) && payload.path.length)
         chips.push(chip(`path:${payload.path.length}`));
     }
@@ -1855,11 +1882,14 @@
       }
       for (const key of ["adapters", "algorithms", "profiles", "commands", "nominal", "measured", "frames", "samples", "runs", "results"]) {
         if (Array.isArray(payload[key]) && payload[key].length) {
-          html += tableFromArray(payload[key], key);
+          html += tableFromArray(payload[key], friendlyTableTitle(key));
         }
       }
       if (payload.trajectory && Array.isArray(payload.trajectory.samples)) {
-        html += tableFromArray(payload.trajectory.samples, "trajectory.samples");
+        html += tableFromArray(
+          payload.trajectory.samples,
+          friendlyTableTitle("samples")
+        );
       }
       if (Array.isArray(payload.path) && payload.path.length && Array.isArray(payload.path[0])) {
         html += tableFromArray(
@@ -1870,14 +1900,14 @@
             });
             return row;
           }),
-          "path"
+          friendlyTableTitle("path")
         );
       }
     }
 
-    html += `<div class="subhead">结构树</div><div class="json-tree">${renderTree(
+    html += `<details class="r1-raw-details"><summary>完整结构树（高级）</summary><div class="json-tree">${renderTree(
       payload
-    )}</div>`;
+    )}</div></details>`;
     return html;
   }
 
@@ -2004,7 +2034,32 @@
         : call && call.response_text
           ? { text: call.response_text, content_type: call.content_type }
           : stepResult;
-    $("vizPane").innerHTML = visualizePayload(payload, call);
+    const callForExplain =
+      call ||
+      (op
+        ? {
+            openapi_op: op,
+            method: String(op).split(" ")[0],
+            path: String(op).split(" ").slice(1).join(" "),
+            status: null,
+            ok: stepResult && stepResult.status === "passed",
+            elapsed_ms: null,
+          }
+        : null);
+    let html = visualizePayload(payload, callForExplain);
+    if (stepResult && (stepResult.check_error || stepResult.status === "failed")) {
+      html =
+        `<div class="rx-step-flag fail"><strong>单测未通过</strong> · ${escapeHtml(
+          stepResult.check_error || stepResult.status || "failed"
+        )}</div>` + html;
+    } else if (stepResult && stepResult.status === "passed") {
+      html =
+        `<div class="rx-step-flag ok"><strong>单测通过</strong>` +
+        (op ? ` · ${escapeHtml(op)}` : "") +
+        `</div>` +
+        html;
+    }
+    $("vizPane").innerHTML = html;
     $("rawPane").textContent = JSON.stringify(
       full || { op, result: stepResult },
       null,
@@ -3734,23 +3789,29 @@
     $("docTitle").textContent = title;
     $("docBrief").textContent = ok
       ? isG2InjectPayload(payload)
-        ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过"
+        ? "G2 注入结果 · 执行侧按剧本失败（停因命中）才算通过；下方有字段解读"
         : isG5CalibPayload(payload)
-          ? "G5 标定残差 · FK↔实测；FAIL 演示步为失败即通过"
+          ? "G5 标定残差 · FK↔实测；下方字段卡解释各指标"
           : isG4BenchPayload(payload)
-            ? "G4 Catalog 跑分 · 成功率/耗时/路径指标；门槛 FAIL 演示步为失败即通过"
+            ? "G4 Catalog 跑分 · 先看摘要与字段说明，再看试次表"
             : isG3GatePayload(payload)
-              ? "G3 可执行性门禁 · PASS 放行 / REJECT 拒绝（演示步失败即通过）"
+              ? "G3 可执行性门禁 · PASS/REJECT 含义见字段解读"
               : isEc616PullPayload(payload)
-                ? "R1 执行结果 · 误差曲线 / 指标卡；三维区回放实测轨迹"
+                ? "R1 执行结果 · 指标卡 + 字段说明；三维区回放实测"
                 : isPlanStepResult(selectedRecipeStep, payload)
-                  ? "规划结果 · 三维画布播放路径/轨迹动画"
-                  : "功能组合步骤结果 · 可点左侧「查看结果」或上方胶囊切换"
-      : "功能组合步骤失败";
+                  ? "规划结果 · 字段说明 + 画布动画；原始 JSON 在右侧页签"
+                  : "功能组合步骤结果 · 上方字段解读，可点胶囊切换步骤"
+      : "功能组合步骤失败 · 请先读错误字段说明再查原始 JSON";
     $("docDetails").classList.add("hidden");
     $("reqBox").classList.add("hidden");
     let html = "";
     if (opts.overview) html += buildRecipeOverviewHtml();
+    if (!ok) {
+      html +=
+        `<div class="rx-step-flag fail"><strong>本步失败</strong> · ${escapeHtml(
+          title
+        )} — 请结合「关键字段解读」与原始 JSON 排查</div>`;
+    }
     html += visualizePayload(payload, call || null);
     if (ok && entry && entry.workspace) {
       const ws = entry.workspace;

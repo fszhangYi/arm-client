@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261203historyModal2" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261203resultExplain" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -253,13 +253,13 @@
           </div>
 
           <div class="result-tabs">
-            <button type="button" class="tab active" data-tab="viz">结果可视化</button>
+            <button type="button" class="tab active" data-tab="viz">结果说明</button>
             <button type="button" class="tab" data-tab="raw">原始 JSON</button>
           </div>
           <div id="vizPane" class="result-pane">
             <div class="empty-state">
               <div class="empty-title">尚无 API 结果</div>
-              <p class="empty-desc">选「功能组合」里的 R1 闭环、R5/R9 对比或 R8 API 冒烟，逐步/一键执行后结果会出现在这里。</p>
+              <p class="empty-desc">跑「功能组合」或「单接口」后，这里会给出通过/失败结论、关键字段中文释义，以及可视化细节。完整响应当看「原始 JSON」。</p>
             </div>
           </div>
           <pre id="rawPane" class="detail result-pane hidden">尚无结果。</pre>
@@ -411,6 +411,7 @@
   <script src="/static/js/tours.js?v=20261203teachSteps"></script>
   <script src="/static/js/ux.js?v=20261203historyModal"></script>
   <script src="/static/js/recipes.js?v=20261202commitC"></script>
-  <script src="/static/js/app.js?v=20261203historyModal2"></script>
+  <script src="/static/js/result_explain.js?v=20261203resultExplain"></script>
+  <script src="/static/js/app.js?v=20261203resultExplain"></script>
 </body>
 </html>

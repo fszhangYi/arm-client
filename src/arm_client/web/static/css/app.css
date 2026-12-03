@@ -818,6 +818,108 @@ input, select {
 .viz-chip.ok { border-color: var(--ok); color: var(--ok); }
 .viz-chip.fail { border-color: var(--danger); color: var(--danger); }
 
+.rx-panel {
+  margin: 0 0 14px;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(61, 214, 198, 0.07), rgba(8, 12, 20, 0.25));
+}
+.rx-verdict {
+  display: flex; gap: 12px; align-items: flex-start;
+  margin-bottom: 12px;
+}
+.rx-verdict-badge {
+  flex: 0 0 auto;
+  min-width: 52px; text-align: center;
+  padding: 8px 10px; border-radius: 10px;
+  font-size: 12px; font-weight: 700;
+  border: 1px solid var(--border);
+  background: rgba(8, 12, 20, 0.45);
+  color: var(--muted);
+}
+.rx-verdict.ok .rx-verdict-badge {
+  color: var(--ok); border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
+}
+.rx-verdict.fail .rx-verdict-badge {
+  color: var(--danger); border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.12);
+}
+.rx-verdict-main { min-width: 0; flex: 1; }
+.rx-verdict-title {
+  font-size: 14px; font-weight: 650; color: var(--text);
+  margin: 0 0 4px;
+}
+.rx-op {
+  display: inline-block; margin-left: 6px;
+  font-family: var(--mono); font-size: 11px; font-weight: 500;
+  color: var(--muted);
+}
+.rx-verdict-body {
+  margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text);
+}
+.rx-fields-title {
+  font-size: 12px; font-weight: 650; margin: 4px 0 8px; color: var(--muted);
+}
+.rx-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+.rx-field {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: rgba(8, 12, 20, 0.4);
+  min-width: 0;
+}
+.rx-field.is-ok { border-color: rgba(52, 211, 153, 0.35); }
+.rx-field.is-fail { border-color: rgba(248, 113, 113, 0.4); }
+.rx-field-head {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline;
+  margin-bottom: 4px;
+}
+.rx-field-label { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.rx-field-key {
+  font-size: 10.5px; color: var(--muted);
+  background: transparent; border: 0; padding: 0;
+}
+.rx-field-value {
+  font-family: var(--mono); font-size: 12px;
+  color: var(--accent); word-break: break-word; margin-bottom: 4px;
+}
+.rx-field-meaning {
+  margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted);
+}
+.rx-footnote { margin: 10px 0 0; font-size: 11.5px; }
+.rx-viz-body {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.rx-viz-body-title {
+  font-size: 12px; font-weight: 650; color: var(--muted); margin: 0 0 8px;
+}
+.rx-step-flag {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+  font-size: 12.5px; border: 1px solid var(--border);
+}
+.rx-step-flag.ok {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.1); color: var(--ok);
+}
+.rx-step-flag.fail {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.1); color: var(--danger);
+}
+html[data-theme="light"] .rx-panel {
+  background: linear-gradient(180deg, rgba(15, 118, 110, 0.06), #fff);
+}
+html[data-theme="light"] .rx-field {
+  background: #f8fafc;
+}
+
 .viz-table {
   width: 100%;
   border-collapse: collapse;
