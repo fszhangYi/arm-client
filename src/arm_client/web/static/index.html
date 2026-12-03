@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arm Client · EC616 验证控制台</title>
   <link rel="icon" href="/static/icons/favicon.png" type="image/png" />
-  <link rel="stylesheet" href="/static/css/app.css?v=20261202g9" />
+  <link rel="stylesheet" href="/static/css/app.css?v=20261203historyModal2" />
   <script src="/static/vendor/three.min.js"></script>
   <script src="/static/vendor/OrbitControls.js"></script>
   <script src="/static/vendor/STLLoader.js"></script>
@@ -30,6 +30,7 @@
         <span id="targetPill" class="pill" title="目标 Base URL">目标 —</span>
         <button id="btnDemo" class="btn compact primary" type="button" title="选择示教流程并分步高亮引导">示教</button>
         <button id="btnAccept" class="btn compact" type="button" title="验收清单">验收</button>
+        <button id="btnHistory" class="btn compact" type="button" title="操作历史（本地 SQLite）">历史</button>
         <button id="btnTheme" class="btn compact" type="button" title="切换浅色/深色">浅色</button>
         <a id="linkTargetDocs" class="btn compact" href="http://127.0.0.1:7050/docs" target="_blank" rel="noopener" title="打开目标服务 Swagger">目标 API</a>
         <button id="btnHelp" class="btn compact" type="button" title="快捷键与帮助 (?)" aria-label="帮助">?</button>
@@ -178,13 +179,6 @@
             <button id="btnRecipeReset" class="btn ghost compact" type="button">重置</button>
           </div>
           <div id="recipeSteps" class="recipe-steps"></div>
-          <details class="history-panel" id="historyPanel" open>
-            <summary>操作历史</summary>
-            <div class="history-toolbar row">
-              <button id="btnHistoryRefresh" class="btn ghost compact" type="button">刷新</button>
-            </div>
-            <ul id="historyList" class="history-list muted">加载中…</ul>
-          </details>
         </div>
 
         <div id="apisMode" class="hidden">
@@ -321,6 +315,31 @@
     </div>
   </div>
 
+  <div id="historyModal" class="modal" hidden>
+    <div class="modal-backdrop" data-history-close></div>
+    <div class="modal-card history-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <div class="modal-title-row">
+        <h3 id="historyTitle">操作历史</h3>
+        <button type="button" class="btn compact" data-history-close title="关闭">关闭</button>
+      </div>
+      <p class="muted">本地 SQLite（%APPDATA%/arm-client/history.db）。点左侧记录查看步骤；可重现或删除。</p>
+      <div class="history-toolbar row">
+        <button id="btnHistoryRefresh" class="btn ghost compact" type="button">刷新列表</button>
+        <span id="historyStatus" class="muted history-status"></span>
+      </div>
+      <div class="history-layout">
+        <ul id="historyList" class="history-list muted" aria-label="历史 run 列表">加载中…</ul>
+        <div id="historyDetail" class="history-detail muted">
+          <p class="hint">选择一条 run 查看 steps。</p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <span class="modal-spacer"></span>
+        <button type="button" class="btn primary" data-history-close>完成</button>
+      </div>
+    </div>
+  </div>
+
   <div id="coachModal" class="modal" hidden>
     <div class="modal-backdrop" data-coach-skip></div>
     <div class="modal-card coach-card" role="dialog" aria-modal="true" aria-labelledby="coachTitle">
@@ -389,9 +408,9 @@
 
   <script src="/static/js/viz3d.js?v=20261201p6u5"></script>
   <script src="/static/js/form_sync.js?v=20261201p6u5"></script>
-  <script src="/static/js/tours.js?v=20261202commitA"></script>
-  <script src="/static/js/ux.js?v=20261201teachTour1"></script>
+  <script src="/static/js/tours.js?v=20261203teachSteps"></script>
+  <script src="/static/js/ux.js?v=20261203historyModal"></script>
   <script src="/static/js/recipes.js?v=20261202commitC"></script>
-  <script src="/static/js/app.js?v=20261202commitD"></script>
+  <script src="/static/js/app.js?v=20261203historyModal2"></script>
 </body>
 </html>

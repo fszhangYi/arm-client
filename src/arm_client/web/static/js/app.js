@@ -4213,6 +4213,8 @@
     }
   }
 
+  let selectedHistoryRunId = null;
+
   function historyKindLabel(kind) {
     if (kind === "recipe") return "组合";
     if (kind === "unit") return "单测";
@@ -4231,13 +4233,125 @@
     }
   }
 
+  function setHistoryStatus(text) {
+    const el = $("historyStatus");
+    if (el) el.textContent = text || "";
+  }
+
+  function clearHistoryDetail(msg) {
+    const pane = $("historyDetail");
+    if (!pane) return;
+    pane.innerHTML =
+      '<p class="hint">' +
+      escapeHtml(msg || "选择一条 run 查看 steps。") +
+      "</p>";
+  }
+
+  function renderHistoryDetail(run) {
+    const pane = $("historyDetail");
+    if (!pane || !run) return;
+    const okPill =
+      run.ok === true
+        ? '<span class="pill ok">通过</span>'
+        : run.ok === false
+          ? '<span class="pill fail">失败</span>'
+          : '<span class="pill warn">进行中</span>';
+    const steps = run.steps || [];
+    const stepHtml = steps.length
+      ? `<ul class="history-steps">${steps
+          .map((s) => {
+            const ok =
+              s.response_ok === true
+                ? "ok"
+                : s.response_ok === false
+                  ? "fail"
+                  : "warn";
+            const status =
+              s.response_status != null ? "HTTP " + s.response_status : "—";
+            const ms =
+              s.elapsed_ms != null ? Math.round(s.elapsed_ms) + " ms" : "—";
+            const err = s.error
+              ? `<div class="hs-meta">错误：${escapeHtml(String(s.error))}</div>`
+              : "";
+            const trunc = s.truncated
+              ? '<div class="hs-meta">请求体已截断，重现可能跳过</div>'
+              : "";
+            return `<li class="history-step">
+              <div class="hs-op">${escapeHtml(String(s.seq ?? ""))}. ${escapeHtml(
+                s.op || s.method + " " + (s.path || "")
+              )}</div>
+              <div class="hs-meta"><span class="pill ${ok}">${ok === "ok" ? "成功" : ok === "fail" ? "失败" : "—"}</span>
+                · ${escapeHtml(status)} · ${escapeHtml(ms)}
+                ${s.method ? " · " + escapeHtml(s.method) : ""}
+                ${s.path ? " · " + escapeHtml(s.path) : ""}</div>
+              ${err}${trunc}
+            </li>`;
+          })
+          .join("")}</ul>`
+      : '<p class="muted">该 run 无 steps。</p>';
+    pane.innerHTML = `
+      <div class="history-detail-head">
+        ${okPill}
+        <strong>${escapeHtml(historyKindLabel(run.kind))}</strong>
+        ${run.recipe_id ? "<span>" + escapeHtml(run.recipe_id) + "</span>" : ""}
+        <span class="history-detail-id">${escapeHtml(run.run_id)}</span>
+      </div>
+      <div class="hs-meta muted" style="margin-bottom:8px">
+        开始 ${escapeHtml(formatHistoryTime(run.started_at))}
+        · 结束 ${escapeHtml(formatHistoryTime(run.finished_at))}
+        · ${steps.length} 步
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:10px">
+        <button type="button" class="btn compact primary" id="btnHistoryReplaySel">重现</button>
+        <button type="button" class="btn ghost compact" id="btnHistoryDeleteSel">删除</button>
+      </div>
+      ${stepHtml}`;
+    const replayBtn = $("btnHistoryReplaySel");
+    if (replayBtn)
+      replayBtn.addEventListener("click", () => replayHistoryRun(run.run_id));
+    const delBtn = $("btnHistoryDeleteSel");
+    if (delBtn)
+      delBtn.addEventListener("click", () => deleteHistoryRun(run.run_id));
+  }
+
+  async function selectHistoryRun(runId) {
+    if (!runId) return;
+    selectedHistoryRunId = runId;
+    const list = $("historyList");
+    if (list) {
+      list.querySelectorAll(".history-item").forEach((li) => {
+        li.classList.toggle("is-selected", li.dataset.runId === runId);
+      });
+    }
+    const pane = $("historyDetail");
+    if (pane) pane.innerHTML = '<p class="muted">加载中…</p>';
+    try {
+      const r = await fetch(
+        "/api/history/runs/" + encodeURIComponent(runId)
+      );
+      const data = await r.json();
+      if (!r.ok) {
+        throw new Error(
+          typeof data.detail === "string" ? data.detail : r.statusText
+        );
+      }
+      renderHistoryDetail(data.run);
+    } catch (err) {
+      clearHistoryDetail("加载失败：" + String(err.message || err));
+    }
+  }
+
   function renderHistoryList(runs) {
     const el = $("historyList");
     if (!el) return;
     if (!runs || !runs.length) {
       el.innerHTML = '<li class="muted">尚无记录</li>';
+      selectedHistoryRunId = null;
+      clearHistoryDetail("尚无记录。跑组合或单测后会出现在这里。");
+      setHistoryStatus("0 条");
       return;
     }
+    setHistoryStatus(runs.length + " 条");
     el.innerHTML = runs
       .map((run) => {
         const okPill =
@@ -4246,21 +4360,38 @@
             : run.ok === false
               ? '<span class="pill fail">失败</span>'
               : '<span class="pill warn">进行中</span>';
-        const rid = escapeHtml(run.recipe_id || "—");
+        const rid = escapeHtml(run.recipe_id || "");
         const steps = `${run.steps_ok ?? 0}/${run.step_count ?? 0}`;
-        return `<li class="history-item" data-run-id="${escapeHtml(run.run_id)}">
+        const selected =
+          run.run_id === selectedHistoryRunId ? " is-selected" : "";
+        return `<li class="history-item${selected}" data-run-id="${escapeHtml(
+          run.run_id
+        )}" tabindex="0">
           <span class="history-meta">${escapeHtml(formatHistoryTime(run.started_at))}
             · <strong>${escapeHtml(historyKindLabel(run.kind))}</strong>
-            ${run.recipe_id ? " · " + rid : ""}
+            ${rid ? " · " + rid : ""}
             · 步 ${escapeHtml(steps)}</span>
           ${okPill}
-          <button type="button" class="btn ghost compact btn-history-replay" data-run-id="${escapeHtml(run.run_id)}">重现</button>
         </li>`;
       })
       .join("");
-    el.querySelectorAll(".btn-history-replay").forEach((btn) => {
-      btn.addEventListener("click", () => replayHistoryRun(btn.dataset.runId));
+    el.querySelectorAll(".history-item").forEach((li) => {
+      li.addEventListener("click", () => selectHistoryRun(li.dataset.runId));
+      li.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectHistoryRun(li.dataset.runId);
+        }
+      });
     });
+    if (
+      selectedHistoryRunId &&
+      runs.some((r) => r.run_id === selectedHistoryRunId)
+    ) {
+      selectHistoryRun(selectedHistoryRunId);
+    } else if (runs[0]) {
+      selectHistoryRun(runs[0].run_id);
+    }
   }
 
   async function refreshHistoryList() {
@@ -4272,7 +4403,66 @@
       if (!r.ok) throw new Error(data.detail || r.statusText);
       renderHistoryList(data.runs || []);
     } catch (err) {
-      el.innerHTML = `<li class="muted">加载失败：${escapeHtml(String(err.message || err))}</li>`;
+      el.innerHTML = `<li class="muted">加载失败：${escapeHtml(
+        String(err.message || err)
+      )}</li>`;
+      setHistoryStatus("加载失败");
+      clearHistoryDetail("列表加载失败。");
+    }
+  }
+
+  function openHistoryModal() {
+    const m = $("historyModal");
+    if (!m) return;
+    m.hidden = false;
+    refreshHistoryList();
+  }
+
+  function closeHistoryModal() {
+    const m = $("historyModal");
+    if (m) m.hidden = true;
+  }
+
+  function onHistoryModalClick(ev) {
+    const t = ev.target;
+    if (!t) return;
+    if (t.getAttribute && t.getAttribute("data-history-close") != null) {
+      closeHistoryModal();
+      return;
+    }
+    if (t.classList && t.classList.contains("modal-backdrop")) {
+      closeHistoryModal();
+    }
+  }
+
+  function onHistoryModalKeydown(ev) {
+    if (ev.key !== "Escape") return;
+    const m = $("historyModal");
+    if (!m || m.hidden) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeHistoryModal();
+  }
+
+  async function deleteHistoryRun(runId) {
+    if (!runId) return;
+    if (!window.confirm("删除该历史 run 及其 steps？不可恢复。")) return;
+    try {
+      const r = await fetch(
+        "/api/history/runs/" + encodeURIComponent(runId),
+        { method: "DELETE" }
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(
+          typeof data.detail === "string" ? data.detail : r.statusText
+        );
+      }
+      if (selectedHistoryRunId === runId) selectedHistoryRunId = null;
+      toast("已删除历史记录", "ok");
+      await refreshHistoryList();
+    } catch (err) {
+      toast(String(err.message || err), "err");
     }
   }
 
@@ -4301,9 +4491,12 @@
           : "重现结束（部分失败）",
         data.ok ? "ok" : "warn"
       );
-      $("rawPane").textContent = JSON.stringify(data, null, 2);
-      setTab("raw");
-      refreshHistoryList();
+      if ($("rawPane")) {
+        $("rawPane").textContent = JSON.stringify(data, null, 2);
+        setTab("raw");
+      }
+      if (data.run_id) selectedHistoryRunId = data.run_id;
+      await refreshHistoryList();
     } catch (err) {
       toast(String(err.message || err), "err");
     } finally {
@@ -4947,9 +5140,19 @@
     $("btnRecipeRunAll").addEventListener("click", runRecipeAll);
   $("btnRecipeReset") &&
     $("btnRecipeReset").addEventListener("click", resetRecipeSteps);
+  $("btnHistory") &&
+    $("btnHistory").addEventListener("click", openHistoryModal);
   $("btnHistoryRefresh") &&
     $("btnHistoryRefresh").addEventListener("click", refreshHistoryList);
-  refreshHistoryList();
+  if ($("historyModal")) {
+    $("historyModal").addEventListener("click", onHistoryModalClick);
+  }
+  document.addEventListener("keydown", onHistoryModalKeydown, true);
+  window.ArmClientHistory = {
+    open: openHistoryModal,
+    close: closeHistoryModal,
+    refresh: refreshHistoryList,
+  };
   $("btnFillDefault").addEventListener("click", async () => {
     if (!selectedOp) return;
     await selectCase(selectedOp);

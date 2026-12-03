@@ -17,7 +17,7 @@
       title: "功能组合怎么用",
       badge: "入门",
       minutes: 2,
-      summary: "选择组合、改参数、逐步 / 一键执行。",
+      summary: "选择组合、改参数；示教只介绍逐步，不代跑一键。",
     },
     {
       id: "recipe_r1",
@@ -189,8 +189,8 @@
       if (api.setMidTab) api.setMidTab("apis");
     }
 
-    function gplusRecipeTour(recipeId, pickTitle, pickBody, stepsBody, runBody) {
-      return [
+    function gplusRecipeTour(recipeId, pickTitle, pickBody) {
+      var out = [
         {
           title: pickTitle,
           body: pickBody,
@@ -200,22 +200,66 @@
             if (api.loadCases) await api.loadCases();
             midRecipes();
             selectRecipeById(recipeId);
+            await new Promise(function (r) {
+              setTimeout(r, 200);
+            });
           },
         },
         {
-          title: "步骤卡片与 hint",
-          body: stepsBody,
+          title: "子步骤总览",
+          body:
+            "点哪里：下方步骤卡片列表。期望：每步有编号标题与 hint。示教不会点「一键跑完」——请听完介绍后自己逐步点「运行此步」。",
           selector: "#recipeSteps",
           wf: "test",
         },
-        {
-          title: "逐步 / 一键跑完",
-          body: runBody,
-          selector: "#btnRecipeRunAll",
+      ];
+      var recipe =
+        window.ArmClientRecipes && window.ArmClientRecipes.getRecipe
+          ? window.ArmClientRecipes.getRecipe(recipeId)
+          : null;
+      var rsteps = (recipe && recipe.steps) || [];
+      for (var i = 0; i < rsteps.length; i++) {
+        (function (step, idx, isLast) {
+          var n = idx + 1;
+          var hint = step.hint || step.op || step.localPath || "按表单默认执行";
+          out.push({
+            title: "子步骤 " + n + "：" + (step.title || step.id || ""),
+            body:
+              "点哪里：本卡片右侧「运行此步」（示教不代跑）。\n期望：" +
+              hint +
+              "\n失败：看本步 hint / 返回 JSON；勿跳步。\n说明：学完后自行从第①步起逐个运行；「一键跑完」仅熟练后验收用。",
+            selector: '.recipe-step[data-step-id="' + step.id + '"]',
+            wf: "test",
+            nextLabel: isLast ? "完成" : "下一子步骤",
+            run: async function () {
+              var el = document.querySelector(
+                '.recipe-step[data-step-id="' + step.id + '"]'
+              );
+              if (el) {
+                try {
+                  el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                } catch (e) {}
+                el.classList.add("is-tour-focus");
+                setTimeout(function () {
+                  try {
+                    el.classList.remove("is-tour-focus");
+                  } catch (e2) {}
+                }, 1200);
+              }
+            },
+          });
+        })(rsteps[i], i, i === rsteps.length - 1);
+      }
+      if (!rsteps.length) {
+        out.push({
+          title: "无步骤定义",
+          body: "配方无 steps，请检查 recipes.js。",
+          selector: "#recipeSteps",
           wf: "test",
           nextLabel: "完成",
-        },
-      ];
+        });
+      }
+      return out;
     }
 
     if (id === "quick_start") {
@@ -302,9 +346,9 @@
           wf: "test",
         },
         {
-          title: "逐步 / 一键",
-          body: "点哪里：步骤内「运行此步」或 #btnRecipeRunAll。期望：每步右侧/画布有结果。失败：看该步 hint；真机需顶栏「真机执行」+ IP。",
-          selector: ".recipe-run-row",
+          title: "先逐步，勿代跑一键",
+          body: "点哪里：各步卡片「运行此步」。期望：理解每步后再自己跑。示教不点「一键跑完」；一键仅熟练后验收。失败：看该步 hint；真机需顶栏勾选。",
+          selector: "#recipeSteps",
           wf: "test",
           nextLabel: "完成",
         },
@@ -522,90 +566,70 @@
       return gplusRecipeTour(
         "ec616_gplus_g1",
         "选中 G1 交卷组合",
-        "点哪里：#recipeSelect → ec616_gplus_g1。期望：摘要写 Client 备料链。失败：清单未加载。",
-        "点哪里：#recipeSteps ①–⑤。期望：④ pull analyze=false，⑤ G1/analyze 交卷。失败：缺 measured→先跑④。",
-        "点哪里：各步「运行此步」或一键。期望：⑤ 有 gate/报告。失败：看 pull hint 与 dry_run。"
+        "点哪里：#recipeSelect → ec616_gplus_g1。期望：摘要写 Client 备料链。失败：清单未加载。示教只介绍子步骤，不代跑。"
       );
     }
     if (id === "recipe_gplus_g2") {
       return gplusRecipeTour(
         "ec616_gplus_g2",
         "选中 G2 安全注入",
-        "点哪里：ec616_gplus_g2。期望：含 G2 catalog 与注入步。失败：Client 路由未启。",
-        "点哪里：② catalog → ⑥ analyze。期望：剧本失败即通过。失败：未选 demo_id→看⑤ 表单。",
-        "点哪里：逐步跑至 analyze。期望：停因与 expect 对齐。失败：真机误开→保持 dry_run。"
+        "点哪里：ec616_gplus_g2。期望：含 catalog 与注入步。失败：Client 路由未启。示教逐步介绍，请自行点「运行此步」。"
       );
     }
     if (id === "recipe_gplus_g3") {
       return gplusRecipeTour(
         "ec616_gplus_g3",
         "选中 G3 门禁",
-        "点哪里：ec616_gplus_g3。期望：R3 风格 store+门禁。失败：构型非 elite_ec616。",
-        "点哪里：③ PASS → ④ 故意 REJECT → 恢复。期望：④ 失败即成功。失败：未 store 轨迹。",
-        "点哪里：按序运行。期望：gate=PASS/REJECT 交替符合 hint。失败：限幅未收紧。"
+        "点哪里：ec616_gplus_g3。期望：PASS/REJECT 演示链。失败：构型非 elite_ec616。"
       );
     }
     if (id === "recipe_gplus_g4") {
       return gplusRecipeTour(
         "ec616_gplus_g4",
         "选中 G4 跑分",
-        "点哪里：ec616_gplus_g4。期望：场景多选与门槛步。失败：无 catalog 场景。",
-        "点哪里：② bench → ③ 收紧门槛。期望：③ 失败即通过。失败：timeout 过短全超时。",
-        "点哪里：一键或分步。期望：成功率指标可读。失败：scene_ids 空且机器慢。"
+        "点哪里：ec616_gplus_g4。期望：场景多选与门槛步。失败：无 catalog 场景。"
       );
     }
     if (id === "recipe_gplus_g5") {
       return gplusRecipeTour(
         "ec616_gplus_g5",
         "选中 G5 标定",
-        "点哪里：ec616_gplus_g5。期望：fk_self / manual 路径切换。失败：未 load profile。",
-        "点哪里：② prepare → analyze 步。期望：材料含 tcp/实测。失败：manual 未填法兰坐标。",
-        "点哪里：先 fk_self 演示再可选 manual。期望：残差 gate。失败：门槛过严。"
+        "点哪里：ec616_gplus_g5。期望：fk_self / manual。失败：未 load profile。"
       );
     }
     if (id === "recipe_gplus_g6") {
       return gplusRecipeTour(
         "ec616_gplus_g6",
         "选中 G6 诊断",
-        "点哪里：ec616_gplus_g6。期望：冻结包+换种子。失败：未规划就诊断。",
-        "点哪里：③④ 诊断与重试。期望：reason_codes 含 OK。失败：种子未改仍卡死。",
-        "点哪里：跑完全链。期望：可解释失败分类。失败：跳过 freeze 步。"
+        "点哪里：ec616_gplus_g6。期望：冻结包+换种子。失败：未规划就诊断。"
       );
     }
     if (id === "recipe_gplus_g7") {
       return gplusRecipeTour(
         "ec616_gplus_g7",
         "选中 G7 段模板",
-        "点哪里：ec616_gplus_g7。期望：approach/process/retreat。失败：场景非 empty。",
-        "点哪里：③ G7 run → ④ export。期望：contract_version=g7.segment.v1。失败：未 store_merged。",
-        "点哪里：分步运行。期望：n_commands>0。失败：plan_segments 关导致无合并轨迹。"
+        "点哪里：ec616_gplus_g7。期望：approach/process/retreat。失败：场景非 empty。"
       );
     }
     if (id === "recipe_gplus_g8") {
       return gplusRecipeTour(
         "ec616_gplus_g8",
         "选中 G8 R8 深化",
-        "点哪里：ec616_gplus_g8。期望：status + G8 KPI 骨架。失败：无 G+ 模块。",
-        "点哪里：② status → ③ G8 run。期望：kpi_skeleton 表头。失败：以为可离线真规划→需 ROS headless。",
-        "点哪里：离线跑到 ④ 即可。期望：了解 local vs MoveIt 行。失败：真机误配在此组合。"
+        "点哪里：ec616_gplus_g8。期望：status + KPI 骨架。失败：勿期待无 ROS 真规划。"
       );
     }
     if (id === "recipe_gplus_g9") {
       return gplusRecipeTour(
         "ec616_gplus_g9",
         "选中 G9 TOPP",
-        "点哪里：ec616_gplus_g9。期望：几何 plan 后 G9 只改时间律。失败：与 R9 CHOMP 混淆。",
-        "点哪里：④ TOPP → ⑥ restore。期望：peaks+duration；restore=RESTORED。失败：未 snapshot 基线。",
-        "点哪里：按序运行。期望：插件 g9.topp_lite.v1。失败：check_executable 开且限幅过严。"
+        "点哪里：ec616_gplus_g9。期望：几何 plan 后只改时间律。失败：与 R9 CHOMP 混淆。"
       );
     }
     if (id === "recipe_gplus_g11") {
       return gplusRecipeTour(
         "ec616_gplus_g11",
-        "选中 G11 骨架",
-        "点哪里：ec616_gplus_g11。期望：deferred 占位三步+备料说明。失败：期待真辨识→等 Commit B。",
-        "点哪里：② GET G11 meta → ③ run-offline。期望：mode/warnings 标明占位。失败：404 升级 Planner。",
-        "点哪里：跑到 ④ materials。期望：expectBodyOk 可松。失败：强行 analyze 真数据。"
+        "选中 G11 动力学辨识",
+        "点哪里：ec616_gplus_g11。期望：dry_run 录数→identify→analyze。失败：真机需另开 dry_run=false。"
       );
     }
 

@@ -547,6 +547,7 @@
       const helpOpen = $("helpModal") && !$("helpModal").hidden;
       const coachOpen = $("coachModal") && !$("coachModal").hidden;
       const acceptOpen = $("acceptModal") && !$("acceptModal").hidden;
+      const historyOpen = $("historyModal") && !$("historyModal").hidden;
       if (ev.key === "Escape") {
         if (demoOpen) {
           endDemoTour("已结束示教");
@@ -559,6 +560,14 @@
         }
         if (coachOpen) {
           closeCoachModal(true);
+          return;
+        }
+        if (historyOpen) {
+          if (window.ArmClientHistory && ArmClientHistory.close) {
+            ArmClientHistory.close();
+          } else {
+            $("historyModal").hidden = true;
+          }
           return;
         }
         if (acceptOpen) {
